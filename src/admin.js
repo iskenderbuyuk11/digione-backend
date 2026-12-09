@@ -1,4 +1,5 @@
 import { productSlug } from "./catalog-core.js";
+import { catalogCollection, catalogLock, syncCatalogUrls } from './catalog-urls.js';
 import { operationStatus } from "./operations.js";
 import { toCsv } from "./csv.js";
 import { legalAdmin } from "./legal-admin.js";
@@ -1319,8 +1320,6 @@ admin.post("/:collection", async (req, res) => {
     fail(403, "Əlavə etmək səlahiyyəti yoxdur.");
   const id = crypto.randomUUID();
   const data = validateEntity(collection, req.body.data || req.body);
-  if (collection === "products" && !data.slug)
-    data.slug = productSlug({ ...data, id });
   if (collection === "home") {
     if (!["shelf", "popular", "deals", "advantages"].includes(data.kind))
       fail(
@@ -1334,12 +1333,14 @@ admin.post("/:collection", async (req, res) => {
     data.purchaseVerification = { verified: false };
   }
   await transaction(async (client) => {
+    if(catalogCollection(collection))await catalogLock(client);
     await entityChecks(client, collection, id, data);
     await client.query(
       "INSERT INTO entities(collection,id,data,position) VALUES($1,$2,$3,$4)",
       [entityCollection(collection), id, data, data.order || 0],
     );
     await audit(client, req.admin, "created", collection, id);
+    if(catalogCollection(collection))await syncCatalogUrls(client);
   });
   changed();
   res.status(201).json({ id });
@@ -1359,6 +1360,7 @@ admin.put("/:collection/:id", async (req, res) => {
   )
     fail(403, "Redaktə səlahiyyəti yoxdur.");
   await transaction(async (client) => {
+    if(catalogCollection(collection))await catalogLock(client);
     if (["header", "settings"].includes(collection))
       await client.query("SELECT pg_advisory_xact_lock(891076)");
     const row = await entityRow(client, collection, req.params.id, true);
@@ -1382,8 +1384,6 @@ admin.put("/:collection/:id", async (req, res) => {
       )
         fail(409, "Açıq sifarişdə olan variant silinə bilməz.");
     }
-    if (collection === "products" && !value.slug)
-      value.slug = productSlug({ ...row.data, id: row.id });
     if (collection === "reviews" && !row.data.isSample)
       for (const k of [
         "name",
@@ -1436,6 +1436,7 @@ admin.put("/:collection/:id", async (req, res) => {
         (k) => !["bodyHtml"].includes(k),
       ),
     });
+    if(catalogCollection(collection))await syncCatalogUrls(client);
   });
   changed(collection);
   res.json({ ok: true });
@@ -1450,6 +1451,7 @@ admin.post("/:collection/:id/duplicate", async (req, res) => {
     fail(403, "Surət çıxarmaq səlahiyyəti yoxdur.");
   const id = crypto.randomUUID();
   await transaction(async (client) => {
+    if(catalogCollection(collection))await catalogLock(client);
     const row = await entityRow(client, collection, req.params.id, true);
     const data = {
       ...row.data,
@@ -1459,11 +1461,13 @@ admin.post("/:collection/:id/duplicate", async (req, res) => {
       title: row.data.title ? row.data.title + " — surət" : undefined,
     };
     if (collection === "coupons") data.code += "-COPY-" + id.slice(0, 5);
+    if(catalogCollection(collection)){delete data.slug;delete data.catalogPath;}
     await client.query(
       "INSERT INTO entities(collection,id,data,position) VALUES($1,$2,$3,$4)",
       [entityCollection(collection), id, data, row.position + 1],
     );
     await audit(client, req.admin, "duplicated", collection, id);
+    if(catalogCollection(collection))await syncCatalogUrls(client);
   });
   changed();
   res.status(201).json({ id });

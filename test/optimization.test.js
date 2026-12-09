@@ -158,7 +158,7 @@ test("Optimization: legacy preview flags cannot expose demo content in productio
 test("Optimization: public variants expose real stock and canonical links without cost or raw stock", async () => {
   const d = await publicData(),
     p = d.products.find((p) => p.id === product);
-  assert.equal(p.url, "/product/qa-steam-card");
+  assert.equal(p.url, "/category/sinaq/qa-steam-card");
   assert.equal(p.inStock, true);
   assert.equal(p.salesCount, 0);
   assert.equal(p.variants[0].sku, sku);
@@ -210,8 +210,8 @@ test("Optimization: existing UC product IDs share one product page without chang
   const old = await a.get("/product/" + variant.productId + "?source=legacy");
   assert.equal(old.status, 301);
   const location = new URL(old.headers.location, config.origin);
-  assert.equal(location.pathname, "/product/pubg-mobile-uc");
-  assert.equal(location.searchParams.get("variant"), variant.productId);
+  assert.equal(location.pathname, variant.url);
+  assert.equal(location.searchParams.get("variant"), null);
   assert.equal(location.searchParams.get("source"), "legacy");
 });
 test("Optimization: carts retain SKU and quantity only and detect cross-device conflicts", async () => {

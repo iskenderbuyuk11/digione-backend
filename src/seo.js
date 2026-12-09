@@ -15,9 +15,7 @@ const clean = (v) =>
     .replace(/\s+/g, " ")
     .trim();
 export const categorySlug = (c) => {
-  const suffix = "-" + String(c.id).slice(0, 8),
-    base = slugify(c.slug || c.name || c.id);
-  return base.endsWith(suffix) ? base : base + suffix;
+  return c.slug || slugify(c.name) || 'kateqoriya';
 };
 const absolute = (v) => {
   try {
@@ -70,13 +68,13 @@ export function seoContext(url, data, explicitProduct) {
     path = u.pathname.replace(/\.html$/, "").replace(/\/$/, "") || "/";
   const product =
     explicitProduct ||
-    (path.startsWith("/product/")
+    (path.startsWith("/product/")||path.startsWith('/category/')
       ? data.products.find(
-          (p) => p.slug === path.slice(9) || p.id === path.slice(9),
+          (p) => p.url?.split('?')[0]===path || (path.startsWith('/product/')&&(p.slug === path.slice(9) || p.id === path.slice(9))),
         )
       : null);
   const category = path.startsWith("/category/")
-    ? data.categories.find((c) => categorySlug(c) === path.slice(10))
+    ? data.categories.find((c) => (c.url || '/category/'+categorySlug(c)) === path)
     : path === "/kateqoriya"
       ? data.categories.find((c) => c.id === u.searchParams.get("category"))
       : null;
@@ -157,7 +155,7 @@ export function renderSeo(
           "@type": "ListItem",
           position: breadcrumb.length + 1,
           name: c.name,
-          item: absolute("/category/" + categorySlug(c)),
+          item: absolute(c.url || "/category/" + categorySlug(c)),
         });
     }
     breadcrumb.push({
@@ -218,14 +216,18 @@ export function renderSeo(
         category.description ||
         `${category.name}: mövcud məhsullar, regionlar və qiymətlər.`,
     );
-    canonical = absolute("/category/" + categorySlug(category));
+    canonical = absolute(category.url || "/category/" + categorySlug(category));
     image = absolute(category.banner || category.image) || image;
     const items = data.products.filter((p) =>
       (p.categoryPath || [p.categoryId]).includes(category.id),
     );
+    for(const parentId of [...(category.categoryPath||[])].reverse().filter(id=>id!==category.id)){
+      const parent=data.categories.find(c=>c.id===parentId);
+      if(parent)breadcrumb.push({'@type':'ListItem',position:breadcrumb.length+1,name:parent.name,item:absolute(parent.url)});
+    }
     breadcrumb.push({
       "@type": "ListItem",
-      position: 2,
+      position: breadcrumb.length+1,
       name: title,
       item: canonical,
     });
@@ -372,7 +374,7 @@ export function sitemap(data) {
     ...data.products
       .filter((p) => !p.isSample)
       .map((p) => new URL(p.url, config.origin).pathname),
-    ...data.categories.map((c) => "/category/" + categorySlug(c)),
+    ...data.categories.map((c) => c.url || "/category/" + categorySlug(c)),
   ]);
   return (
     '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +

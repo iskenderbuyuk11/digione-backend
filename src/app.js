@@ -1,4 +1,3 @@
-import { productSlug } from "./catalog-core.js";
 import { legal } from "./legal.js";
 import { customerLegalGate } from "./legal-core.js";
 import express from "express";
@@ -23,7 +22,7 @@ import {
 } from "./security.js";
 import { auth } from "./auth.js";
 import { admin } from "./admin.js";
-import { store, publicData } from "./storefront.js";
+import { store, publicData, resolveCatalogRoute } from "./storefront.js";
 import { integrations } from "./integrations.js";
 import { customerDashboard } from "./customer.js";
 import { luckyWheel } from "./lucky-wheel.js";
@@ -303,13 +302,18 @@ export function createApp() {
   app.get("/sitemap.xml", async (req, res) =>
     res.type("application/xml").send(sitemap(await publicData())),
   );
-  app.get("/category/:slug", async (req, res) => {
-    const data = await publicData(),
-      category = data.categories.find(
-        (c) => categorySlug(c) === req.params.slug,
-      );
-    if (!category) return res.status(404).send("Kateqoriya tapılmadı.");
-    return sendPage(res, "pages/kateqoriya.html");
+  app.get(/^\/(?:category|product)\/.+$/,async(req,res)=>{
+    const route=await resolveCatalogRoute(req.path,req.query);
+    if(!route)return res.status(404).send('Səhifə tapılmadı.');
+    const target=new URL(route.url,config.origin);
+    if(req.path!==target.pathname||String(req.query.variant||'')!==String(target.searchParams.get('variant')||''))
+      return res.redirect(301,target.pathname+target.search);
+    return sendPage(res,route.type==='product'?'pages/product.html':'pages/kateqoriya.html',route.type==='product'?route.item:null);
+  });
+  app.get(['/kateqoriya','/kateqoriya.html'],async(req,res,next)=>{
+    if(!req.query.category&&!req.query.sub)return next();
+    const route=await resolveCatalogRoute(req.path,req.query);
+    return route?res.redirect(301,route.url):res.status(404).send('Kateqoriya tapılmadı.');
   });
   app.get(/^\/legal(?:\/[a-z0-9-]+)?\/?$/, (req, res) =>
     sendPage(res, "pages/legal.html"),
@@ -440,34 +444,6 @@ export function createApp() {
     ],
     (req, res) => sendPage(res, "pages/customer.html"),
   );
-  app.get("/product/:slug", async (req, res) => {
-    const settings = await getConfig("settings");
-    if (settings.maintenance && !req.developerMaintenance?.allowed)
-      return sendPage(
-        res.status(503).set("Retry-After", "3600"),
-        "pages/maintenance.html",
-      );
-    const data = await publicData(),
-      product = data.products.find(
-        (p) =>
-          p.slug === req.params.slug ||
-          p.id === req.params.slug ||
-          p.familySlug === req.params.slug,
-      );
-    if (!product)
-      return sendPage(res.status(404), "pages/product.html", {
-        name: "Məhsul tapılmadı",
-        url: req.path,
-      });
-    if (req.params.slug !== (product.familySlug || productSlug(product))) {
-      const target = new URL(product.url, config.origin);
-      new URL(req.originalUrl, config.origin).searchParams.forEach(
-        (value, key) => target.searchParams.set(key, value),
-      );
-      return res.redirect(301, target.pathname + target.search);
-    }
-    return sendPage(res, "pages/product.html", product);
-  });
   const html = new Map([
     ["/", "index.html"],
     ...[

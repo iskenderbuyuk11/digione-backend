@@ -98,7 +98,9 @@ const review = () =>
     .set("Origin", config.origin)
     .set("X-CSRF-Token", csrf);
 test("System: product HTML contains crawlable content, safe structured data and canonical metadata", async () => {
-  const r = await supertest(app).get("/product/system-card?utm_source=test");
+  const path=(await supertest(app).get('/api/public')).body.products.find(p=>p.id===product).url;
+  assert.equal((await supertest(app).get('/product/system-card')).status,301);
+  const r = await supertest(app).get(path+"?utm_source=test");
   assert.equal(r.status, 200);
   assert.ok(r.text.includes("data-server-product"));
   assert.ok(r.text.includes("Təhlükəsiz kart"));
@@ -128,7 +130,7 @@ test("System: category pages, sitemap and robots use public canonical URLs only"
   assert.ok(page.text.includes("data-server-category"));
   assert.ok(page.text.includes('<base href="/">'));
   const map = await supertest(app).get("/sitemap.xml");
-  assert.ok(map.text.includes("/product/system-card"));
+  assert.ok(map.text.includes(d.products.find(p=>p.id===product).url));
   assert.ok(!map.text.includes("/product/pubg-60"));
   assert.ok(!map.text.includes("/checkout"));
   const robots = await supertest(app).get("/robots.txt");
@@ -189,7 +191,7 @@ test("System: negative purchased reviews stay eligible and public payload strips
   assert.equal(entry.purchaseVerification.verified, true);
   assert.equal(entry.customerId, undefined);
   assert.equal(entry.purchaseVerification.orderId, undefined);
-  const page = await supertest(app).get("/product/system-card"),
+  const page = await supertest(app).get(d.products.find(p=>p.id===product).url),
     schema = JSON.parse(
       page.text.match(
         /<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/,

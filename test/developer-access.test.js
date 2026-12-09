@@ -96,6 +96,12 @@ test('Developer PHP: real PHP gate checks REMOTE_ADDR, blocks spoofing, serves r
  const status=await(await fetch(phpOrigin+'/maintenance-gateway.php?health=1')).json();assert.equal(status.configured,true);assert.equal(status.backendReachable,true);assert.equal(status.clientIp,'127.0.0.1');
  await save({enabled:true,entries:[ip('198.51.100.4')]});await fetch(phpOrigin+'/maintenance-gateway.php?health=1');let r=await fetch(phpOrigin+'/rewards/wheel',{headers:{'X-Forwarded-For':'198.51.100.4'}});assert.equal(r.status,503);assert.match(await r.text(),/data-maintenance-message/);
  await save({entries:[ip('127.0.0.1')]});await fetch(phpOrigin+'/maintenance-gateway.php?health=1');r=await fetch(phpOrigin+'/rewards/wheel');assert.equal(r.status,200);const html=await r.text();assert.match(html,/<base href="\/">/);assert.match(html,/data-rewards-root/);assert.equal((await fetch(phpOrigin+'/assets/css/header.css')).status,200);
+ const catalog=(await owner.get('/api/public')).body;
+ const nested=catalog.products.find(p=>p.url.startsWith('/category/'));
+ for(const route of [nested.url,catalog.categories.find(c=>c.id===nested.categoryId).url]){const response=await fetch(phpOrigin+route);assert.equal(response.status,200,route);const html=await response.text();assert.match(html,/<base href="\/"\s*\/?>/);assert.ok(html.includes('rel="canonical"'));assert.match(html,/property="og:url"/);}
+ const redirected=await fetch(phpOrigin+'/product/'+nested.id,{redirect:'manual'});assert.equal(redirected.status,301);assert.equal(redirected.headers.get('location'),nested.url);
+ const xml=await fetch(phpOrigin+'/sitemap.xml');assert.equal(xml.status,200);assert.match(await xml.text(),/<urlset/);
+ const robots=await fetch(phpOrigin+'/robots.txt');assert.equal(robots.status,200);assert.match(await robots.text(),/Disallow: \/admin/);
  await save({enabled:false});await fetch(phpOrigin+'/maintenance-gateway.php?health=1');assert.equal((await fetch(phpOrigin+'/rewards/wheel')).status,200);
 });
 test('Developer PHP: a wrong shared key fails closed even when public maintenance is off',{skip:!phpAvailable},async()=>{

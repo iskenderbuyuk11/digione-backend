@@ -52,9 +52,9 @@ try {
   }
   for (const c of d.categories)
     await write(
-      "category/" + categorySlug(c) + ".html",
+      c.url.slice(1) + ".html",
       "pages/kateqoriya.html",
-      "/category/" + categorySlug(c),
+      c.url,
     );
   await fs.writeFile(path.join(out, "sitemap.xml"), sitemap(d));
   await fs.writeFile(path.join(out, "robots.txt"), robots());

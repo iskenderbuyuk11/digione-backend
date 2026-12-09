@@ -253,6 +253,8 @@ export async function seed(db = pool) {
       });
     }
     await client.query("SELECT ensure_pubg_categories()");
+    const {syncCatalogUrls}=await import('../src/catalog-urls.js');
+    await syncCatalogUrls(client,{initial:true});
   }, db);
 }
 if (

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool, transaction } from "../src/db.js";
 import { root } from "../src/config.js";
+import { syncCatalogUrls } from "../src/catalog-urls.js";
 export async function migrate(db = pool) {
   await db.query(
     "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())",
@@ -23,6 +24,7 @@ export async function migrate(db = pool) {
       await client.query(
         await fs.readFile(path.join(root, "migrations", name), "utf8"),
       );
+      if(name==='029_catalog_urls.sql')await syncCatalogUrls(client,{initial:true});
       await client.query("INSERT INTO schema_migrations(name) VALUES($1)", [
         name,
       ]);

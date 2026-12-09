@@ -37,7 +37,8 @@ import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady } from "./pubg.js";
 import { googleReady } from "./google-auth.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
-import { categorySlug } from "./seo.js";
+import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
+import { catalogPaths, legacyCategorySlug } from './catalog-urls.js';
 export const store = Router();
 const publicLimit = rateLimit({
   windowMs: 60000,
@@ -125,12 +126,14 @@ async function buildPublicData() {
     }
     return ids;
   }
+  const paths=catalogPaths([...allCategories.values()],get('products'));
   const categories = [...allCategories.values()]
     .filter((c) => categoryPath(c.id).length)
     .map((c) => ({
       ...c,
       slug: categorySlug(c),
-      url: "/category/" + categorySlug(c),
+      categoryPath: categoryPath(c.id),
+      url: paths.categories.get(c.id),
     }));
   const categoryIds = new Set(categories.map((c) => c.id));
   const products = get("products").filter(
@@ -164,7 +167,7 @@ async function buildPublicData() {
         .map((id) => allCategories.get(id)?.game)
         .find(Boolean) || "";
     product.slug = productSlug(product);
-    product.url = productUrl(product);
+    product.url = paths.products.get(product.id);
     product.inStock =
       product.delivery === "automatic"
         ? (availableCodes.get(product.id + "::") || 0) > 0
@@ -308,7 +311,20 @@ async function buildPublicData() {
         ),
     ),
   };
-  return publicUrls({
+  const aliases=new Map((await pool.query('SELECT path,collection,entity_id FROM catalog_urls')).rows.map(r=>[r.path,r]));
+  function canonicalLinks(value,key=''){
+    if(Array.isArray(value))return value.map(v=>canonicalLinks(v));
+    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,canonicalLinks(v,k)]));
+    if(typeof value==='string'&&['href','url','link'].includes(key)){
+      try{const u=new URL(value,config.origin);if(u.origin!==new URL(config.origin).origin)return value;
+        const c=categories.find(c=>c.id===(u.searchParams.get('sub')||u.searchParams.get('category')));
+        if(/^\/kateqoriya(?:\.html)?$/.test(u.pathname)&&c)return c.url+u.hash;
+        const a=aliases.get(u.pathname),item=a&&(a.collection==='products'?products:categories).find(v=>v.id===a.entity_id);
+        if(item)return item.url+u.hash;
+      }catch{}
+    }return value;
+  }
+  return canonicalLinks(publicUrls({
     products,
     categories,
     hero: {
@@ -375,7 +391,7 @@ async function buildPublicData() {
       version: await contentVersion(),
     },
     bonus: await getConfig("bonus"),
-  });
+  }));
 }
 store.get("/storefront-data.js", async (req, res) => {
   const d = await publicData();
@@ -596,9 +612,43 @@ store.post("/demo/orders", demoLimit, async (req, res) => {
     .status(result.replayed ? 200 : 201)
     .json(result);
 });
+export async function resolveCatalogRoute(pathname,query={},data) {
+  const d=data||await publicData(),path=String(pathname||'').replace(/\/+$/,'')||'/';
+  let item,type;
+  const category=query.sub||query.category;
+  if(/^\/kateqoriya(?:\.html)?$/.test(path)&&category){item=d.categories.find(c=>c.id===category);type='category';}
+  if(!item){item=d.categories.find(c=>c.url===path);if(item)type='category';}
+  if(!item){item=d.products.find(p=>p.url===path);if(item)type='product';}
+  if(!item){
+    const alias=(await pool.query('SELECT collection,entity_id FROM catalog_urls WHERE path=$1',[path])).rows[0];
+    if(alias){type=alias.collection==='products'?'product':'category';item=(type==='product'?d.products:d.categories).find(p=>p.id===alias.entity_id);}
+  }
+  if(!item&&path.startsWith('/category/')){item=d.categories.find(c=>legacyCategorySlug(c)===path.slice(10));if(item)type='category';}
+  if(!item&&path.startsWith('/product/')){const value=path.slice(9);item=d.products.find(p=>p.id===value||p.slug===value||p.familySlug===value);if(item)type='product';}
+  if(!item)return null;
+  let url=item.url;
+  if(type==='product'&&query.variant){
+    const family=d.products.find(p=>p.id===query.variant&&p.familySlug&&p.familySlug===item.familySlug);
+    if(family){item=family;url=item.url;}
+    else if(item.variants?.some(v=>v.sku===query.variant))url+='?variant='+encodeURIComponent(query.variant);
+  }
+  const target=new URL(url,config.origin);
+  for(const [key,value] of Object.entries(query))if(!['path','category','sub','variant','seo'].includes(key)&&typeof value==='string'&&key.length<100&&value.length<500)target.searchParams.set(key,value);
+  return {type,item,url:target.pathname+target.search};
+}
+store.get('/catalog/sitemap.xml',async(req,res)=>res.type('application/xml').send(sitemap(await publicData())));
+store.get('/catalog/robots.txt',(req,res)=>res.type('text/plain').send(robots()));
+store.get('/catalog/resolve',async(req,res)=>{
+  if(typeof req.query.path!=='string'||req.query.path.length>1000)fail(422,'URL etibarlı deyil.');
+  const data=await publicData(),route=await resolveCatalogRoute(req.query.path,req.query,data);
+  if(!route)fail(404,'Səhifə tapılmadı.');
+  const result={type:route.type,url:route.url};
+  if(req.query.seo==='1')result.head=renderSeo('<html><head></head><body><main></main></body></html>',route.url,data,{product:route.type==='product'?route.item:undefined}).match(/<head>([\s\S]*?)<\/head>/)[1];
+  res.json(result);
+});
 store.get("/products/:slug", async (req, res) => {
   const d = await publicData();
-  const product = d.products.find(
+  const product = d.products.find(p=>p.id===req.params.slug) || d.products.find(
     (p) =>
       p.slug === req.params.slug ||
       p.id === req.params.slug ||
@@ -623,6 +673,7 @@ store.get("/products/:slug", async (req, res) => {
           .map((p) => ({
             sku: p.id,
             productId: p.id,
+            url: p.url,
             name: p.variantLabel || p.name,
             price: p.price,
             oldPrice: p.oldPrice,

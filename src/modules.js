@@ -25,7 +25,7 @@ const fields = {
     f("categoryId", "Kateqoriya", "categories", { required: true }),
     f("description", "Açıqlama", "textarea"),
     f("slug", "Məhsul URL adı (kiçik latın hərfləri)"),
-    f("familySlug", "Ortaq məhsul URL adı"),
+    f("familySlug", "Variant qrupu (eyni qrup üçün eyni latın adı)"),
     f("familyName", "Ortaq məhsul adı"),
     f("variantLabel", "Bu məhsulun variant adı"),
     f("region", "Region"),
@@ -53,6 +53,7 @@ const fields = {
   ],
   categories: [
     f("name", "Kateqoriya adı", "text", { required: true }),
+    f("slug", "URL adı (boş saxlasan avtomatik yaranır)"),
     f("description", "Qısa açıqlama", "textarea"),
     f("banner", "Kateqoriya banneri", "image"),
     f("seoTitle", "SEO başlığı"),
@@ -533,6 +534,8 @@ export function validateEntity(collection, input, existing = {}) {
         .join(" · "),
     );
   const value = { ...existing, ...result.data };
+  if(['categories','subcategories','products'].includes(collection)&&value.slug&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.slug))
+    throw new HttpError(422,'URL adı yalnız kiçik latın hərfləri, rəqəm və tiredən ibarət olmalıdır.');
   for (const key of ["__proto__", "prototype", "constructor"])
     if (Object.hasOwn(input, key))
       throw new HttpError(422, "Məlumatın açarları etibarlı deyil.");
