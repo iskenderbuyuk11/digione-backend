@@ -1,4 +1,4 @@
-import {recordLegal,validateLegal} from './legal-core.js';
+import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -51,7 +51,7 @@ export function googleNext(value) {
       url.origin === new URL(config.origin).origin &&
       !url.username &&
       !url.password &&
-      [
+      ([
         "/",
         "/profile",
         "/favorites",
@@ -61,7 +61,9 @@ export function googleNext(value) {
         "/cart",
         "/checkout",
         "/support",
-      ].includes(url.pathname)
+      ].includes(url.pathname) ||
+        /^\/category\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(url.pathname) ||
+        /^\/product\/[a-zA-Z0-9%-]+$/.test(url.pathname))
     )
       return url.pathname + url.search + url.hash;
   } catch {
@@ -183,7 +185,10 @@ googleAuth.post("/start", startLimit, async (req, res) => {
       error: "Davam etmək üçün şərtləri qəbul edin.",
       fields: { terms: "İstifadə şərtlərini qəbul edin." },
     });
-  if(req.body.mode==="register")await transaction(db=>validateLegal("registration",null,req.body.legal,db));
+  if (req.body.mode === "register")
+    await transaction((db) =>
+      validateLegal("registration", null, req.body.legal, db),
+    );
   const state = random(),
     browser = random(),
     nonce = random();
@@ -201,7 +206,7 @@ googleAuth.post("/start", startLimit, async (req, res) => {
       hash(nonce),
       googleNext(req.body.next),
       req.body.terms === true,
-      JSON.stringify(req.body.legal||{}),
+      JSON.stringify(req.body.legal || {}),
     ],
   );
   res.cookie(stateCookie(), browser, { ...cookieOptions(), maxAge: 600000 });
@@ -322,7 +327,12 @@ googleAuth.get("/callback", async (req, res) => {
         "INSERT INTO customer_google_accounts(google_subject,customer_id,email) VALUES($1,$2,$3)",
         [profile.subject, customer.id, profile.email],
       );
-      await recordLegal(db,"registration",{type:"customer",id:customer.id},flow.legal_proof);
+      await recordLegal(
+        db,
+        "registration",
+        { type: "customer", id: customer.id },
+        flow.legal_proof,
+      );
       const bonus = await getConfig("bonus", db);
       if (bonus.active && bonus.registrationBonus > 0)
         await db.query(

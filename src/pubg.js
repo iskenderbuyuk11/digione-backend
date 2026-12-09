@@ -5,6 +5,36 @@ import { hmac } from "./security.js";
 export const pubgLookupReady = () =>
   process.env.PUBG_LOOKUP_PROVIDER === "volsever" &&
   !!process.env.PUBG_LOOKUP_API_KEY;
+// Stored category metadata identifies ID top-ups; subscriptions and codes do not need an ID.
+export function pubgIdRequired(product, categories) {
+  if (product.game !== "pubg-mobile" || product.playerIdRequirement === "none")
+    return false;
+  if (product.playerIdRequirement === "required") return true;
+  const section = categories.find((c) => c.pubgSection)?.pubgSection;
+  return !section || section === "id-yukleme";
+}
+export async function categoryPlayerIdRequired(client, id, category, product) {
+  const categories = [],
+    seen = new Set();
+  let current = category,
+    currentId = id;
+  while (current && !seen.has(currentId)) {
+    seen.add(currentId);
+    categories.push(current);
+    if (!current.parentId) break;
+    currentId = current.parentId;
+    current = (
+      await client.query(
+        "SELECT data FROM entities WHERE collection='categories' AND id=$1 AND deleted_at IS NULL",
+        [currentId],
+      )
+    ).rows[0]?.data;
+  }
+  return pubgIdRequired(
+    { ...product, game: categories.find((c) => c.game)?.game || "" },
+    categories,
+  );
+}
 export function playerId(value) {
   if (typeof value !== "string" || !/^\d{5,20}$/.test(value.trim()))
     fail(422, "PUBG Mobile ID-si 5–20 rəqəmdən ibarət olmalıdır.");
@@ -36,7 +66,7 @@ export async function lookupPubg(value, customerId = null) {
   if (!pubgLookupReady())
     fail(
       503,
-      "Oyunçu adının yoxlanması hələ qoşulmayıb. ID sifarişə əlavə edilə bilər, amma təsdiqlənmiş sayılmır.",
+      "Oyunçu yoxlama xidməti qoşulmayıb. ID təsdiqlənənədək sifariş vermək mümkün deyil.",
     );
   let response, result;
   try {
@@ -149,7 +179,8 @@ export function pubgAccount(input, customerId) {
       provider: data.provider,
     };
   }
-  if (pubgLookupReady())
-    fail(422, "Sifarişdən əvvəl PUBG Mobile ID-sini yoxlayın.");
-  return { game: "pubg-mobile", playerId: id, nickname: null, verified: false };
+  fail(
+    422,
+    "Sifarişdən əvvəl PUBG Mobile ID-sini yoxlayın və oyunçunu təsdiqləyin.",
+  );
 }

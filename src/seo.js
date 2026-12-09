@@ -204,10 +204,7 @@ export function renderSeo(
         };
       schema.push(item);
     }
-    const variants = product.familySlug
-      ? data.products.filter((p) => p.familySlug === product.familySlug)
-      : [];
-    const content = `<section class="pd-page" data-server-product><div class="pd-layout"><img class="pd-art" src="${escapeHtml(image)}" alt="${escapeHtml(product.name)}" width="800" height="700" fetchpriority="high"><div class="pd-info"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p><p class="pd-price">${Number(product.price).toFixed(2)} ₼</p><p>${product.inStock ? "Stokda var" : "Stokda yoxdur"}</p>${variants.map((p) => `<a href="${escapeHtml(p.url)}">${escapeHtml(p.variantLabel || p.name)} · ${Number(p.price).toFixed(2)} ₼</a>`).join(" · ")}</div></div></section>`;
+    const content = `<section class="pd-page" data-server-product><div class="pd-layout"><img class="pd-art" src="${escapeHtml(image)}" alt="${escapeHtml(product.name)}" width="800" height="700" fetchpriority="high"><div class="pd-info"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p><p class="pd-price">${Number(product.price).toFixed(2)} ₼</p><p>${product.inStock ? "Stokda var" : "Stokda yoxdur"}</p></div></div></section>`;
     html = html.replace(/(<main\b[^>]*>)/, "$1" + content);
   } else if (category) {
     title = clean(category.seoTitle || category.name);

@@ -23,6 +23,12 @@ const fields = {
     image,
     f("gallery", "Əlavə şəkillər", "images"),
     f("categoryId", "Kateqoriya", "categories", { required: true }),
+    selector(
+      "playerIdRequirement",
+      "PUBG oyunçu ID-si tələbi",
+      ["auto", "required", "none"],
+      { default: "auto" },
+    ),
     f("description", "Açıqlama", "textarea"),
     f("slug", "Məhsul URL adı (kiçik latın hərfləri)"),
     f("familySlug", "Variant qrupu (eyni qrup üçün eyni latın adı)"),
@@ -448,7 +454,13 @@ export const modules = [
   definition("settings", "Tənzimləmələr", "sliders-horizontal", "Sistem", {
     singleton: true,
   }),
-  definition("developer-access", "Developer yoxlaması", "shield-check", "Sistem", {special:true,superOnly:true}),
+  definition(
+    "developer-access",
+    "Developer yoxlaması",
+    "shield-check",
+    "Sistem",
+    { special: true, superOnly: true },
+  ),
 ];
 export const moduleMap = new Map(modules.map((m) => [m.id, m]));
 export const actions = ["read", "create", "update", "delete", "publish"];
@@ -534,8 +546,15 @@ export function validateEntity(collection, input, existing = {}) {
         .join(" · "),
     );
   const value = { ...existing, ...result.data };
-  if(['categories','subcategories','products'].includes(collection)&&value.slug&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.slug))
-    throw new HttpError(422,'URL adı yalnız kiçik latın hərfləri, rəqəm və tiredən ibarət olmalıdır.');
+  if (
+    ["categories", "subcategories", "products"].includes(collection) &&
+    value.slug &&
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.slug)
+  )
+    throw new HttpError(
+      422,
+      "URL adı yalnız kiçik latın hərfləri, rəqəm və tiredən ibarət olmalıdır.",
+    );
   for (const key of ["__proto__", "prototype", "constructor"])
     if (Object.hasOwn(input, key))
       throw new HttpError(422, "Məlumatın açarları etibarlı deyil.");

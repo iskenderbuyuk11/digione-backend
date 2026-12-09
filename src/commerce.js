@@ -3,7 +3,7 @@ import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig, encrypt, decrypt, hmac } from "./security.js";
-import { categoryGame, pubgAccount } from "./pubg.js";
+import { categoryGame, categoryPlayerIdRequired, pubgAccount } from "./pubg.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -200,7 +200,14 @@ async function prepareCart(customer, input, client, reserve = false) {
     );
     const game = await categoryGame(client, row.data.categoryId, category.data);
     const gameAccount =
-      game === "pubg-mobile" && reserve
+      game === "pubg-mobile" &&
+      reserve &&
+      (await categoryPlayerIdRequired(
+        client,
+        row.data.categoryId,
+        category.data,
+        row.data,
+      ))
         ? pubgAccount(input.gameAccount, customer.id)
         : {};
     const price = await discountPrice(

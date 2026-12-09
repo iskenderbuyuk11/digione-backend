@@ -17,7 +17,11 @@ process.env.GOOGLE_CLIENT_ID = "12345-test.apps.googleusercontent.com";
 process.env.GOOGLE_CLIENT_SECRET = "only-a-test-client-secret";
 const { config } = await import("../src/config.js");
 const { pool } = await import("../src/db.js");
-assert.ok(new URL(pool.options.connectionString).href===new URL(process.env.TEST_DATABASE_URL).href,"Test pool must use the isolated test URL before any query");
+assert.ok(
+  new URL(pool.options.connectionString).href ===
+    new URL(process.env.TEST_DATABASE_URL).href,
+  "Test pool must use the isolated test URL before any query",
+);
 const { createApp } = await import("../src/app.js");
 const { passwordHash, hash, decrypt } = await import("../src/security.js");
 const { googleNext, googleCallbackUrl } = await import("../src/google-auth.js");
@@ -168,6 +172,21 @@ test("Google availability, CSRF, safe return paths and server-side PKCE are enfo
   ])
     assert.equal(googleNext(value), "/");
   assert.equal(googleNext("/profile?tab=orders"), "/profile?tab=orders");
+  assert.equal(
+    googleNext(
+      "/category/pubg-mobile/id-yukleme/pubg-mobile-60-uc?variant=legacy",
+    ),
+    "/category/pubg-mobile/id-yukleme/pubg-mobile-60-uc?variant=legacy",
+  );
+  assert.equal(
+    googleNext("/product/legacy-product?variant=sku"),
+    "/product/legacy-product?variant=sku",
+  );
+  assert.equal(
+    googleNext("https://evil.example/category/pubg-mobile/item"),
+    "/",
+  );
+  assert.equal(googleNext("/category/%2f%2fevil.example"), "/");
   const url = await start(a, { next: "https://evil.example" });
   assert.equal(url.origin, "https://accounts.google.com");
   assert.equal(url.searchParams.get("redirect_uri"), googleCallbackUrl());
@@ -457,41 +476,129 @@ test("An existing email account can be linked only after its correct local passw
   );
 });
 
-test('Google signup enforces current legal versions at start and callback; pending login stays limited',async()=>{
-  const previous=(await pool.query('SELECT enforcement_enabled FROM company_legal_settings WHERE id=true')).rows[0].enforcement_enabled;
-  const {digest}=await import('../src/legal-core.js');
-  const suffix=Date.now(),published=[];
-  for(const slug of ['terms','registration-agreement','privacy','data-processing']){
-    const doc=(await pool.query('SELECT d.id,v.title,v.summary,v.body_html FROM legal_documents d JOIN legal_document_versions v ON v.document_id=d.id WHERE d.slug=$1 ORDER BY v.created_at DESC LIMIT 1',[slug])).rows[0];
-    const body=doc.body_html+'<p>TEST ONLY OAuth acceptance fixture.</p>';
-    published.push((await pool.query("INSERT INTO legal_document_versions(document_id,version,title,summary,body_html,content_hash,status,effective_at,published_at,reviewed_at,reviewer_name,review_reference) VALUES($1,$2,$3,$4,$5,$6,'published',now(),now(),now(),'TEST ONLY','TEST ONLY') RETURNING id,content_hash",[doc.id,'99.'+suffix,doc.title,doc.summary,body,digest(body)])).rows[0]);
+test("Google signup enforces current legal versions at start and callback; pending login stays limited", async () => {
+  const previous = (
+    await pool.query(
+      "SELECT enforcement_enabled FROM company_legal_settings WHERE id=true",
+    )
+  ).rows[0].enforcement_enabled;
+  const { digest } = await import("../src/legal-core.js");
+  const suffix = Date.now(),
+    published = [];
+  for (const slug of [
+    "terms",
+    "registration-agreement",
+    "privacy",
+    "data-processing",
+  ]) {
+    const doc = (
+      await pool.query(
+        "SELECT d.id,v.title,v.summary,v.body_html FROM legal_documents d JOIN legal_document_versions v ON v.document_id=d.id WHERE d.slug=$1 ORDER BY v.created_at DESC LIMIT 1",
+        [slug],
+      )
+    ).rows[0];
+    const body = doc.body_html + "<p>TEST ONLY OAuth acceptance fixture.</p>";
+    published.push(
+      (
+        await pool.query(
+          "INSERT INTO legal_document_versions(document_id,version,title,summary,body_html,content_hash,status,effective_at,published_at,reviewed_at,reviewer_name,review_reference) VALUES($1,$2,$3,$4,$5,$6,'published',now(),now(),now(),'TEST ONLY','TEST ONLY') RETURNING id,content_hash",
+          [doc.id, "99." + suffix, doc.title, doc.summary, body, digest(body)],
+        )
+      ).rows[0],
+    );
   }
-  await pool.query('UPDATE company_legal_settings SET enforcement_enabled=true WHERE id=true');
-  try{
-    const a=await agent();
-    assert.equal((await send(a,'auth/google/start',{mode:'register',terms:true})).status,428);
-    const legal={items:published.map(v=>({versionId:v.id,hash:v.content_hash,accepted:true})),page:'/register'};
-    const url=await start(a,{mode:'register',legal}),f=fixture(url);
-    assert.equal(resultCode(await callback(a,url,f.code)),'success');
-    const customer=(await a.get('/api/auth/customer/session')).body.customer;
-    assert.equal(customer.legalOnly,false);
-    assert.equal(Number((await pool.query('SELECT count(*) FROM legal_acceptances WHERE actor_id=$1',[customer.id])).rows[0].count),4);
+  await pool.query(
+    "UPDATE company_legal_settings SET enforcement_enabled=true WHERE id=true",
+  );
+  try {
+    const a = await agent();
+    assert.equal(
+      (await send(a, "auth/google/start", { mode: "register", terms: true }))
+        .status,
+      428,
+    );
+    const legal = {
+      items: published.map((v) => ({
+        versionId: v.id,
+        hash: v.content_hash,
+        accepted: true,
+      })),
+      page: "/register",
+    };
+    const url = await start(a, { mode: "register", legal }),
+      f = fixture(url);
+    assert.equal(resultCode(await callback(a, url, f.code)), "success");
+    const customer = (await a.get("/api/auth/customer/session")).body.customer;
+    assert.equal(customer.legalOnly, false);
+    assert.equal(
+      Number(
+        (
+          await pool.query(
+            "SELECT count(*) FROM legal_acceptances WHERE actor_id=$1",
+            [customer.id],
+          )
+        ).rows[0].count,
+      ),
+      4,
+    );
     // A valid OAuth signature cannot replace the required evidence at callback.
-    const b=await agent(),blocked=await start(b,{mode:'register',legal}),bf=fixture(blocked);
-    const state=blocked.searchParams.get('state');
-    await pool.query("UPDATE google_login_states SET legal_proof='{}' WHERE state_hash=$1",[hash(state)]);
-    assert.equal(resultCode(await callback(b,blocked,bf.code)),'failed');
-    assert.equal((await b.get('/api/auth/customer/session')).body.customer,null);
-    assert.equal(Number((await pool.query('SELECT count(*) FROM customers WHERE email=$1',[bf.payload.email])).rows[0].count),0);
+    const b = await agent(),
+      blocked = await start(b, { mode: "register", legal }),
+      bf = fixture(blocked);
+    const state = blocked.searchParams.get("state");
+    await pool.query(
+      "UPDATE google_login_states SET legal_proof='{}' WHERE state_hash=$1",
+      [hash(state)],
+    );
+    assert.equal(resultCode(await callback(b, blocked, bf.code)), "failed");
+    assert.equal(
+      (await b.get("/api/auth/customer/session")).body.customer,
+      null,
+    );
+    assert.equal(
+      Number(
+        (
+          await pool.query("SELECT count(*) FROM customers WHERE email=$1", [
+            bf.payload.email,
+          ])
+        ).rows[0].count,
+      ),
+      0,
+    );
     // Existing Google identities authenticate into a restricted account when terms change.
-    const doc=(await pool.query("SELECT id FROM legal_documents WHERE slug='terms'")).rows[0];
-    const old=(await pool.query('SELECT * FROM legal_document_versions WHERE id=$1',[published[0].id])).rows[0];
-    await pool.query("INSERT INTO legal_document_versions(document_id,version,title,summary,body_html,content_hash,status,effective_at,published_at,reviewed_at) VALUES($1,$2,$3,$4,$5,$6,'published',now(),now(),now())",[doc.id,'100.'+suffix,old.title,old.summary,old.body_html+'<p>TEST newer terms</p>',digest(old.body_html+'<p>TEST newer terms</p>')]);
-    const c=await agent(),again=await start(c),cf=fixture(again,{sub:f.payload.sub,email:f.payload.email});
-    assert.equal(resultCode(await callback(c,again,cf.code)),'success');
-    assert.equal((await c.get('/api/auth/customer/session')).body.customer.legalOnly,true);
-    assert.equal((await c.get('/api/customer/summary')).status,428);
-    assert.equal((await c.get('/api/legal/me')).status,200);
-  }finally{await pool.query('UPDATE company_legal_settings SET enforcement_enabled=$1 WHERE id=true',[previous]);}
+    const doc = (
+      await pool.query("SELECT id FROM legal_documents WHERE slug='terms'")
+    ).rows[0];
+    const old = (
+      await pool.query("SELECT * FROM legal_document_versions WHERE id=$1", [
+        published[0].id,
+      ])
+    ).rows[0];
+    await pool.query(
+      "INSERT INTO legal_document_versions(document_id,version,title,summary,body_html,content_hash,status,effective_at,published_at,reviewed_at) VALUES($1,$2,$3,$4,$5,$6,'published',now(),now(),now())",
+      [
+        doc.id,
+        "100." + suffix,
+        old.title,
+        old.summary,
+        old.body_html + "<p>TEST newer terms</p>",
+        digest(old.body_html + "<p>TEST newer terms</p>"),
+      ],
+    );
+    const c = await agent(),
+      again = await start(c),
+      cf = fixture(again, { sub: f.payload.sub, email: f.payload.email });
+    assert.equal(resultCode(await callback(c, again, cf.code)), "success");
+    assert.equal(
+      (await c.get("/api/auth/customer/session")).body.customer.legalOnly,
+      true,
+    );
+    assert.equal((await c.get("/api/customer/summary")).status, 428);
+    assert.equal((await c.get("/api/legal/me")).status, 200);
+  } finally {
+    await pool.query(
+      "UPDATE company_legal_settings SET enforcement_enabled=$1 WHERE id=true",
+      [previous],
+    );
+  }
 });
-

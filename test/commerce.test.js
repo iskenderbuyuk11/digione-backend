@@ -965,7 +965,17 @@ test("Branding stays in sync; maintenance and notification switches take effect"
     ).status,
     200,
   );
-  assert.equal((await send(owner,'put','admin/developer-access',{enabled:true,message:'Texniki yoxlama',version:0,entries:[]})).status,200);
+  assert.equal(
+    (
+      await send(owner, "put", "admin/developer-access", {
+        enabled: true,
+        message: "Texniki yoxlama",
+        version: 0,
+        entries: [],
+      })
+    ).status,
+    200,
+  );
   assert.equal(
     (await owner.get("/api/admin/header/main")).body.data.name,
     "Sınaq Digione.az",
@@ -1007,8 +1017,19 @@ test("Branding stays in sync; maintenance and notification switches take effect"
     ).status,
     200,
   );
-  const maintenanceVersion=(await owner.get('/api/admin/developer-access')).body.version;
-  assert.equal((await send(owner,'put','admin/developer-access',{enabled:false,message:'Texniki yoxlama',version:maintenanceVersion,entries:[]})).status,200);
+  const maintenanceVersion = (await owner.get("/api/admin/developer-access"))
+    .body.version;
+  assert.equal(
+    (
+      await send(owner, "put", "admin/developer-access", {
+        enabled: false,
+        message: "Texniki yoxlama",
+        version: maintenanceVersion,
+        entries: [],
+      })
+    ).status,
+    200,
+  );
   const subscribed = await send(anonymous, "post", "subscribe", {
     email: "notstored@test.example",
   });
@@ -1470,7 +1491,10 @@ test("Dedicated bonuses route uses the customer session, own ledger and real adm
   assert.equal((await anonymous.get("/api/customer/bonuses")).status, 401);
   assert.equal((await customer.get("/bonuses")).status, 200);
   const html = await customer.get("/");
-  assert.match(html.text, /<a\b(?=[^>]*href="\/bonuses")(?=[^>]*dg-action--bonus)[^>]*>/);
+  assert.match(
+    html.text,
+    /<a\b(?=[^>]*href="\/bonuses")(?=[^>]*dg-action--bonus)[^>]*>/,
+  );
   assert.ok(!html.text.includes('id="dg-bonus-panel"'));
   const otherId = (await otherCustomer.get("/api/auth/customer/session")).body
     .customer.id;
@@ -1701,12 +1725,24 @@ test("PUBG subcategories preserve root shelves and verified player identity is s
       422,
     );
     process.env.PUBG_LOOKUP_API_KEY = "";
-    const unchecked = pubgAccount(
-      { playerId: "5123456789", nickname: "Saxta ad" },
-      customerId,
+    assert.throws(
+      () =>
+        pubgAccount(
+          { playerId: "5123456789", nickname: "Saxta ad" },
+          customerId,
+        ),
+      /Sifarişdən əvvəl/,
     );
-    assert.equal(unchecked.verified, false);
-    assert.equal(unchecked.nickname, null);
+    assert.equal(
+      (
+        await send(customer, "post", "customer/orders", {
+          items: [{ id: product, quantity: 1 }],
+          gameAccount: { playerId: "5123456789" },
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).status,
+      422,
+    );
   } finally {
     fetchMock.mock.restore();
     process.env.PUBG_LOOKUP_PROVIDER = "";
@@ -2041,10 +2077,23 @@ test("Guest quick buy verifies demo code, ID and terms on the server without rea
       )
     ).rows[0];
   const before = await snapshot();
+  const { hmac } = await import("../src/security.js");
+  const payload = Buffer.from(
+    JSON.stringify({
+      game: "pubg-mobile",
+      playerId: "5123456789",
+      nickname: "İzolə edilmiş sınaq oyunçusu",
+      customerId: null,
+      issued: Date.now(),
+      expires: Date.now() + 600000,
+      provider: "volsever",
+    }),
+  ).toString("base64url");
   const body = {
     productId: product,
     quantity: 1,
     playerId: "5123456789",
+    verificationToken: payload + "." + hmac("pubg-player:" + payload),
     termsAccepted: true,
     termsVersion: quote.body.termsVersion,
     expectedUnitCents: quote.body.unitCents,
@@ -2052,6 +2101,7 @@ test("Guest quick buy verifies demo code, ID and terms on the server without rea
     code: "demo2026digione",
   };
   const rejected = [
+    { ...body, verificationToken: "" },
     { ...body, termsAccepted: false },
     { ...body, termsVersion: "old" },
     { ...body, code: "wrong" },
@@ -2091,7 +2141,7 @@ test("Guest quick buy verifies demo code, ID and terms on the server without rea
   assert.equal(receipt.demo, true);
   assert.equal(receipt.totalCents, 300);
   assert.equal(receipt.gameAccount.playerId, "5123456789");
-  assert.equal(receipt.gameAccount.verified, false);
+  assert.equal(receipt.gameAccount.verified, true);
   assert.ok(!JSON.stringify(receipt).includes("demo2026digione"));
   assert.ok(!Object.hasOwn(receipt, "owner_hash"));
   assert.equal(
@@ -2277,7 +2327,7 @@ test("Wheel API requires login, prevents concurrent and refreshed daily spins, a
   const catalog = await guest.get("/api/wheel/catalog");
   assert.equal(catalog.status, 200);
   assert.equal(catalog.body.prizes.length, 7);
-  assert.ok(catalog.body.prizes.every(p=>p.active));
+  assert.ok(catalog.body.prizes.every((p) => p.active));
   await qualifyWheel(customerId);
   const initial = await customer.get("/api/wheel/state");
   assert.equal(initial.body.canSpin, true);
@@ -2555,4 +2605,73 @@ test("Wheel resets on the next Baku calendar day and rolls back a failed credit 
     await pool.query("DROP TRIGGER test_wheel_credit_failure ON bonus_ledger");
     await pool.query("DROP FUNCTION test_wheel_credit_failure()");
   }
+});
+
+test("Product details keep each SKU name, exact subcategory siblings and real product reviews", async () => {
+  const parent = await entity("categories", {
+    name: "Detal sınaq",
+    active: true,
+  });
+  const sub = await entity("subcategories", {
+    name: "ID yükləmə sınaq",
+    parentId: parent,
+    game: "pubg-mobile",
+    pubgSection: "id-yukleme",
+    active: true,
+  });
+  const other = await entity("subcategories", {
+    name: "Abunəlik sınaq",
+    parentId: parent,
+    game: "pubg-mobile",
+    pubgSection: "abunelikler",
+    active: true,
+  });
+  await pool.query("UPDATE entities SET data=data||jsonb_build_object('pubgSection',CASE WHEN id=$1 THEN 'id-yukleme' ELSE 'abunelikler' END) WHERE collection='categories' AND id IN ($1,$2)",[sub,other]);
+  const base = {
+    categoryId: sub,
+    price: 10,
+    oldPrice: 12,
+    stock: 3,
+    delivery: "manual",
+    active: true,
+    familySlug: "isolated-detail-family",
+    familyName: "Ortaq ailə",
+  };
+  const first = await entity("products", {
+    ...base,
+    name: "Tam məhsul adı · 60 UC",
+  });
+  const sibling = await entity("products", {
+    ...base,
+    name: "Tam məhsul adı · 325 UC",
+  });
+  const excluded = await entity("products", {
+    ...base,
+    categoryId: other,
+    name: "Digər alt kateqoriya",
+  });
+  const result = await customer.get("/api/products/" + first);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.product.name, "Tam məhsul adı · 60 UC");
+  assert.equal(result.body.product.requiresPlayerId, true);
+  assert.ok(result.body.related.some((p) => p.id === sibling));
+  assert.ok(
+    !result.body.related.some((p) => p.id === first || p.id === excluded),
+  );
+  assert.equal(result.body.rating, null);
+  assert.equal(result.body.reviews.length, 0);
+  const subscription = await customer.get("/api/products/" + excluded);
+  assert.equal(subscription.body.product.requiresPlayerId, false);
+  const quote = await customer.get("/api/demo/checkout/" + excluded);
+  assert.equal(quote.body.requiresPlayerId, false);
+  const order = await send(customer, "post", "customer/orders", {
+    items: [{ id: excluded, quantity: 1 }],
+    idempotencyKey: crypto.randomUUID(),
+  });
+  assert.equal(order.status, 201, JSON.stringify(order.body));
+  assert.deepEqual(
+    (await customer.get("/api/customer/orders/" + order.body.order.id)).body
+      .items[0].game_account,
+    {},
+  );
 });

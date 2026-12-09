@@ -2,7 +2,7 @@ import { recordLegal } from "./legal-core.js";
 import { pool, transaction, fail, audit, notification } from "./db.js";
 import { getConfig } from "./security.js";
 import { discountPrice } from "./commerce.js";
-import { categoryGame, playerId } from "./pubg.js";
+import { categoryGame, categoryPlayerIdRequired, pubgAccount } from "./pubg.js";
 
 export const demoTermsVersion = "2026-11-30";
 export async function demoAvailable() {
@@ -42,7 +42,12 @@ export async function demoQuote(id, client = pool) {
     name: product.data.name,
     unitCents: await discountPrice({ ...product.data, id: product.id }, client),
     game,
-    requiresPlayerId: game === "pubg-mobile",
+    requiresPlayerId: await categoryPlayerIdRequired(
+      client,
+      product.data.categoryId,
+      category.data,
+      product.data,
+    ),
     termsVersion: demoTermsVersion,
     demo: true,
   };
@@ -104,11 +109,13 @@ export async function createDemoOrder(customer, ownerHash, input) {
         "Məhsulun qiyməti dəyişib. Pəncərəni yenidən açaraq məbləği yoxlayın.",
       );
     const gameAccount = quote.requiresPlayerId
-      ? {
-          game: quote.game,
-          playerId: playerId(input.playerId),
-          verified: false,
-        }
+      ? pubgAccount(
+          {
+            playerId: input.playerId,
+            verificationToken: input.verificationToken,
+          },
+          customer?.id || null,
+        )
       : {};
     const order = (
       await client.query(

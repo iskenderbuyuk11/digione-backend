@@ -34,7 +34,7 @@ import {
 } from "./commerce.js";
 import { mailReady, sendMail } from "./mail.js";
 import { events, changed, contentVersion } from "./events.js";
-import { lookupPubg, pubgLookupReady } from "./pubg.js";
+import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
 import { googleReady } from "./google-auth.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -166,6 +166,7 @@ async function buildPublicData() {
       product.categoryPath
         .map((id) => allCategories.get(id)?.game)
         .find(Boolean) || "";
+    product.requiresPlayerId = pubgIdRequired(product, product.categoryPath.map((id) => allCategories.get(id)));
     product.slug = productSlug(product);
     product.url = paths.products.get(product.id);
     product.inStock =
@@ -655,16 +656,7 @@ store.get("/products/:slug", async (req, res) => {
       p.familySlug === req.params.slug,
   );
   if (!product) fail(404, "Məhsul tapılmadı.");
-  const familyIds = new Set(
-    d.products
-      .filter(
-        (p) =>
-          p.id === product.id ||
-          (product.familySlug && p.familySlug === product.familySlug),
-      )
-      .map((p) => p.id),
-  );
-  const reviews = d.community.reviews.filter((r) => familyIds.has(r.productId));
+  const reviews = d.community.reviews.filter((r) => r.productId === product.id);
   res.json({
     product,
     familyVariants: product.familySlug
@@ -693,10 +685,9 @@ store.get("/products/:slug", async (req, res) => {
       .filter(
         (p) =>
           p.id !== product.id &&
-          p.categoryId === product.categoryId &&
-          (!product.familySlug || p.familySlug !== product.familySlug),
+          p.categoryId === product.categoryId,
       )
-      .slice(0, 6),
+      .slice(0, 12),
   });
 });
 store.get("/search/popular", async (req, res) => {
