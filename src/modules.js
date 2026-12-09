@@ -326,7 +326,7 @@ export const modules = [
     ["legal-company", "Şirkət rekvizitləri", "building-2"],
     ["legal-audit", "Hüquqi audit tarixçəsi", "history"],
   ].map(([id, title, icon]) => definition(id, title, icon, "Hüquqi idarəetmə")),
-  definition("dashboard", "İdarəetmə paneli", "grid-2x2", "Əsas", {
+  definition("dashboard", "İdarəetmə paneli", "layout-dashboard", "Əsas", {
     readonly: true,
   }),
   definition("analytics", "Analitika", "trending-up", "Əsas", {
