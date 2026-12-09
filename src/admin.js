@@ -38,6 +38,7 @@ import {
 } from "./commerce.js";
 import { changed } from "./events.js";
 import { isMp3 } from "./audio.js";
+import {developerAdmin} from './developer-access.js';
 export const admin = Router();
 admin.use((req, res, next) =>
   req.admin
@@ -45,6 +46,7 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
+admin.use('/developer-access',developerAdmin);
 admin.use("/support-operators", supportManagement);
 admin.use("/wheel", wheelAdmin);
 admin.use("/legal", legalAdmin);

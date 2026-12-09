@@ -30,6 +30,7 @@ import { luckyWheel } from "./lucky-wheel.js";
 import { rewards } from "./rewards.js";
 import { support, chat } from "./support.js";
 import { streamer } from "./streamer.js";
+import {maintenancePublic,maintenanceGuard,maintenancePolicy} from './developer-access.js';
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
@@ -198,6 +199,14 @@ export function createApp() {
     }),
     csrf,
   );
+  app.use('/api/maintenance',maintenancePublic);
+  app.use(maintenanceGuard((req,res)=>sendPage(res,'pages/maintenance.html')));
+  app.get('/maintenance',async(req,res)=>{
+    const policy=await maintenancePolicy(req.ip);
+    res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'});
+    if(!policy.allowed)res.status(503).set('Retry-After','60');
+    return sendPage(res,'pages/maintenance.html');
+  });
   app.use("/api/auth", auth);
   app.use("/api/legal", legal);
   app.use(customerLegalGate);
@@ -433,7 +442,7 @@ export function createApp() {
   );
   app.get("/product/:slug", async (req, res) => {
     const settings = await getConfig("settings");
-    if (settings.maintenance && !req.admin)
+    if (settings.maintenance && !req.developerMaintenance?.allowed)
       return sendPage(
         res.status(503).set("Retry-After", "3600"),
         "pages/maintenance.html",
@@ -482,7 +491,7 @@ export function createApp() {
     if (!["GET", "HEAD"].includes(req.method) || !html.has(req.path))
       return next();
     const settings = await getConfig("settings");
-    if (settings.maintenance && !req.admin)
+    if (settings.maintenance && !req.developerMaintenance?.allowed)
       return sendPage(
         res.status(503).set("Retry-After", "3600"),
         "pages/maintenance.html",

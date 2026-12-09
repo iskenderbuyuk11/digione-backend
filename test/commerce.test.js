@@ -961,18 +961,18 @@ test("Branding stays in sync; maintenance and notification switches take effect"
         name: "Sınaq Digione.az",
         logo: "assets/brands/digione-logo.png",
         notificationsEnabled: false,
-        maintenance: true,
       })
     ).status,
     200,
   );
+  assert.equal((await send(owner,'put','admin/developer-access',{enabled:true,message:'Texniki yoxlama',version:0,entries:[]})).status,200);
   assert.equal(
     (await owner.get("/api/admin/header/main")).body.data.name,
     "Sınaq Digione.az",
   );
   const anonymous = await agent();
   assert.equal((await anonymous.get("/")).status, 503);
-  assert.equal((await owner.get("/")).status, 200);
+  assert.equal((await owner.get("/")).status, 503);
   assert.equal(
     (
       await send(owner, "post", "admin/orders/" + paidOrder.id + "/notify", {
@@ -1002,12 +1002,13 @@ test("Branding stays in sync; maintenance and notification switches take effect"
     (
       await update("settings", "main", {
         notificationsEnabled: true,
-        maintenance: false,
         emailEnabled: false,
       })
     ).status,
     200,
   );
+  const maintenanceVersion=(await owner.get('/api/admin/developer-access')).body.version;
+  assert.equal((await send(owner,'put','admin/developer-access',{enabled:false,message:'Texniki yoxlama',version:maintenanceVersion,entries:[]})).status,200);
   const subscribed = await send(anonymous, "post", "subscribe", {
     email: "notstored@test.example",
   });

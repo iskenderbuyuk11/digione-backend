@@ -8,6 +8,15 @@ import {Server} from 'socket.io';
 import {io} from 'socket.io-client';
 import {closeServer} from '../src/shutdown.js';
 
+test('Nested cPanel pages resolve assets from the site root without SSR base injection',async()=>{
+ for(const [name,route] of [['rewards','/rewards/wheel'],['product','/product/example'],['kateqoriya','/category/example']]){
+  const html=await fs.readFile(new URL(`../../frontend/pages/${name}.html`,import.meta.url),'utf8');
+  const assets=[...html.matchAll(/\b(?:src|href)="([^\"]*assets\/[^\"]+)"/g)].map(m=>m[1]).filter(v=>!v.startsWith('https:'));
+  assert.ok(assets.length>20,`${name}: inspect real stylesheet, script and icon paths`);
+  for(const value of assets){const resolved=new URL(value,'https://buykon.com'+route+'/');assert.ok(resolved.pathname.startsWith('/assets/'),`${name}: ${value} incorrectly resolves to ${resolved.pathname}`);}
+ }
+});
+
 test('Shutdown finishes with an open SSE stream and an upgraded Socket.IO connection', async () => {
  const server=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/event-stream'});res.write(': open\n\n');});
  const realtime=new Server(server);

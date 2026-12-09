@@ -239,8 +239,6 @@ const fields = {
     f("seoTitle", "SEO başlığı"),
     f("seoDescription", "SEO açıqlaması", "textarea"),
     f("registrationActive", "Qeydiyyat aktivdir", "boolean", { default: true }),
-    f("maintenance", "Texniki xidmət rejimi", "boolean"),
-    f("maintenanceMessage", "Texniki xidmət mətni", "textarea"),
     f("emailEnabled", "E-poçt göndərişi", "boolean"),
     f("notificationsEnabled", "Daxili bildirişlər", "boolean", {
       default: true,
@@ -449,6 +447,7 @@ export const modules = [
   definition("settings", "Tənzimləmələr", "sliders-horizontal", "Sistem", {
     singleton: true,
   }),
+  definition("developer-access", "Developer yoxlaması", "shield-check", "Sistem", {special:true,superOnly:true}),
 ];
 export const moduleMap = new Map(modules.map((m) => [m.id, m]));
 export const actions = ["read", "create", "update", "delete", "publish"];

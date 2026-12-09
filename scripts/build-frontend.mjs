@@ -48,6 +48,7 @@ for (const entry of [
   "support",
   "streamer",
   "index.html",
+  "maintenance-gateway.php",
   ".htaccess",
   ".cpanel.yml",
 ]) {
