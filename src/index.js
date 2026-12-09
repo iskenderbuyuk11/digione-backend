@@ -1,0 +1,46 @@
+import { checkConfig, config } from "./config.js";
+import { pool } from "./db.js";
+import { createApp } from "./app.js";
+import { runJobs } from "./jobs.js";
+import { attachSupportRealtime } from "./support-realtime.js";
+import { startAiWorker } from "./support-ai.js";
+import { closeServer } from "./shutdown.js";
+checkConfig();
+await pool.query("SELECT 1");
+const server = createApp().listen(config.port, config.host, () =>
+  console.log(`Digione.az: ${config.origin} · Admin: ${config.origin}/admin`),
+);
+const realtime = await attachSupportRealtime(server);
+server.requestTimeout = 30000;
+server.headersTimeout = 15000;
+server.keepAliveTimeout = 5000;
+server.maxHeadersCount = 100;
+const stopSupportAi = startAiWorker();
+const timer = setInterval(
+  () =>
+    runJobs().catch((error) =>
+      console.error("Worker error:", error.code || "internal"),
+    ),
+  30000,
+);
+timer.unref();
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  // Set the deadline before awaiting Socket.IO/HTTP: both can wait on SSE.
+  const deadline = setTimeout(() => process.exit(1), 10000);
+  deadline.unref();
+  clearInterval(timer);
+  stopSupportAi();
+  try {
+    await closeServer(server, () => realtime.close());
+    await pool.end();
+    process.exit(0);
+  } catch (error) {
+    console.error("Shutdown error:", error.code || "internal");
+    process.exit(1);
+  }
+}
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);

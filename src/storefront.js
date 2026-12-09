@@ -1,0 +1,1038 @@
+import {
+  cartIdentity,
+  selectVariant,
+  productSlug,
+  productFamily,
+  productUrl,
+} from "./catalog-core.js";
+import { Router } from "express";
+import crypto from "node:crypto";
+import { rateLimit } from "express-rate-limit";
+import { pool, transaction, notification, fail, audit } from "./db.js";
+import { config, uploadsRoot, uploadUrl } from "./config.js";
+import fs from "node:fs/promises";
+import path from "node:path";
+import multer from "multer";
+import sharp from "sharp";
+import {
+  getConfig,
+  customerOnly,
+  random,
+  hash,
+  hmac,
+  equal,
+} from "./security.js";
+import {
+  effective,
+  discountPrice,
+  balance,
+  createOrder,
+  quoteOrder,
+  orderDetails,
+  confirmPayment,
+  fulfill,
+} from "./commerce.js";
+import { mailReady, sendMail } from "./mail.js";
+import { events, changed, contentVersion } from "./events.js";
+import { lookupPubg, pubgLookupReady } from "./pubg.js";
+import { googleReady } from "./google-auth.js";
+import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
+import { categorySlug } from "./seo.js";
+export const store = Router();
+const publicLimit = rateLimit({
+  windowMs: 60000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    error: "Çox sayda sorğu göndərilib. Bir az sonra yenidən cəhd edin.",
+  },
+});
+const demoLimit = rateLimit({
+  windowMs: 60000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    error: "Çox sayda demo cəhdi göndərilib. Bir az sonra yenidən yoxlayın.",
+  },
+});
+function publicUrls(value) {
+  if (typeof value === "string") return uploadUrl(value);
+  if (value instanceof Date || value === null) return value;
+  if (Array.isArray(value)) return value.map(publicUrls);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, publicUrls(item)]),
+    );
+  return value;
+}
+let publicCache,
+  publicCacheUntil = 0,
+  publicPending;
+const publicCacheTtl = process.env.NODE_ENV === "test" ? 0 : 3000;
+events.on("content", () => {
+  publicCache = undefined;
+  publicCacheUntil = 0;
+  publicPending = undefined;
+});
+export async function publicData() {
+  if (!publicCacheTtl) return buildPublicData();
+  if (publicCache && publicCacheUntil > Date.now()) return publicCache;
+  if (publicPending) return publicPending;
+  const pending = buildPublicData();
+  publicPending = pending;
+  try {
+    const value = await pending;
+    if (publicPending === pending) {
+      publicCache = value;
+      publicCacheUntil = Date.now() + publicCacheTtl;
+    }
+    return value;
+  } finally {
+    if (publicPending === pending) publicPending = undefined;
+  }
+}
+async function buildPublicData() {
+  const rows = (
+    await pool.query(
+      "SELECT collection,id,data,position,version,created_at,updated_at FROM entities WHERE deleted_at IS NULL AND collection IN ('settings','header','footer','categories','products','home','reviews','news','benefits','faq','pages','banners','marquee','discounts','mood') ORDER BY position,created_at",
+    )
+  ).rows;
+  const get = (collection) =>
+    rows
+      .filter((r) => r.collection === collection)
+      .map((r) => ({
+        ...r.data,
+        id: r.id,
+        order: r.position,
+        addedAt: r.data.addedAt || r.created_at,
+      }));
+  const settings = get("settings")[0] || {},
+    header = get("header")[0] || {},
+    footer = get("footer")[0] || {};
+  const allCategories = new Map(get("categories").map((c) => [c.id, c]));
+  function categoryPath(id) {
+    const ids = [],
+      seen = new Set();
+    while (id) {
+      if (seen.has(id)) return [];
+      const category = allCategories.get(id);
+      if (!category || category.active === false) return [];
+      seen.add(id);
+      ids.push(id);
+      id = category.parentId;
+    }
+    return ids;
+  }
+  const categories = [...allCategories.values()]
+    .filter((c) => categoryPath(c.id).length)
+    .map((c) => ({
+      ...c,
+      slug: categorySlug(c),
+      url: "/category/" + categorySlug(c),
+    }));
+  const categoryIds = new Set(categories.map((c) => c.id));
+  const products = get("products").filter(
+    (p) =>
+      p.active !== false &&
+      categoryIds.has(p.categoryId) &&
+      (!config.production || p.isSample !== true),
+  );
+  const sales = (
+    await pool.query(
+      "SELECT i.product_id,sum(i.quantity)::int AS count FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.payment_status='paid' GROUP BY i.product_id",
+    )
+  ).rows;
+  const counts = new Map(sales.map((r) => [r.product_id, r.count]));
+  const activeDiscounts = get("discounts").filter(effective);
+  const inventory = (
+    await pool.query(
+      "SELECT product_id,variant_sku,count(*)::int AS count FROM inventory_codes WHERE state='available' GROUP BY product_id,variant_sku",
+    )
+  ).rows;
+  const availableCodes = new Map(
+    inventory.map((r) => [r.product_id + "::" + r.variant_sku, r.count]),
+  );
+  const bonusPolicy = await getConfig("bonus");
+  for (const product of products) {
+    if (!bonusPolicy.active) product.bonus = 0;
+    Object.assign(product, productFamily(product));
+    product.categoryPath = categoryPath(product.categoryId);
+    product.game =
+      product.categoryPath
+        .map((id) => allCategories.get(id)?.game)
+        .find(Boolean) || "";
+    product.slug = productSlug(product);
+    product.url = productUrl(product);
+    product.inStock =
+      product.delivery === "automatic"
+        ? (availableCodes.get(product.id + "::") || 0) > 0
+        : Number(product.stock || 0) > 0;
+    product.variants = await Promise.all(
+      (product.variants || [])
+        .filter((v) => v.active !== false)
+        .map(async (v) => {
+          const selected = selectVariant(product, v.sku);
+          return {
+            sku: v.sku,
+            name: v.name,
+            price:
+              (await discountPrice(
+                { ...selected, id: product.id },
+                pool,
+                activeDiscounts,
+              )) / 100,
+            oldPrice: v.oldPrice ?? v.price,
+            image: v.image || product.image,
+            region: v.region || product.region || "",
+            currency: v.currency || product.currency || "",
+            inStock:
+              product.delivery === "automatic"
+                ? (availableCodes.get(product.id + "::" + v.sku) || 0) > 0
+                : Number(v.stock || 0) > 0,
+          };
+        }),
+    );
+    if (product.variants.length) {
+      product.price = Math.min(...product.variants.map((v) => v.price));
+      product.oldPrice = product.variants.find(
+        (v) => v.price === product.price,
+      ).oldPrice;
+      product.inStock = product.variants.some((v) => v.inStock);
+    } else
+      product.price =
+        (await discountPrice(product, pool, activeDiscounts)) / 100;
+    if (config.production && product.isSample === true) {
+      product.inStock = false;
+      product.bonus = 0;
+      product.oldPrice = product.price;
+      product.discount = 0;
+      product.variants = product.variants.map((v) => ({
+        ...v,
+        inStock: false,
+        oldPrice: v.price,
+      }));
+    }
+    delete product.rating;
+    delete product.reviewCount;
+    product.salesCount = counts.get(product.id) || 0;
+    delete product.costPrice;
+    delete product.stock;
+    delete product.lowStockThreshold;
+  }
+  const home = get("home");
+  const shelves = home
+    .filter((b) => b.kind === "shelf")
+    .map((b) => {
+      const category = categories.find((c) => c.id === b.categoryId);
+      return {
+        ...b,
+        logo: category?.logo || b.logo || "",
+        icon: b.icon || "grid-2x2",
+        productIds: b.productIds?.length
+          ? b.productIds
+          : products
+              .filter((p) => p.categoryPath.includes(b.categoryId))
+              .slice(0, b.count || 6)
+              .map((p) => p.id),
+      };
+    });
+  for (const c of categories.filter((c) => c.showSection)) {
+    if (!shelves.some((s) => s.categoryId === c.id))
+      shelves.push({
+        id: `category-${c.id}`,
+        categoryId: c.id,
+        title: c.name,
+        logo: c.logo,
+        active: true,
+        order: c.order,
+        count: c.count || 6,
+        productIds: c.productIds?.length
+          ? c.productIds
+          : products
+              .filter((p) => p.categoryPath.includes(c.id))
+              .slice(0, c.count || 6)
+              .map((p) => p.id),
+      });
+  }
+  const reviews = get("reviews")
+    .filter(
+      (r) =>
+        r.active !== false && r.status === "published" && r.isSample !== true,
+    )
+    .map((r) => {
+      const value = { ...r };
+      delete value.customerId;
+      value.purchaseVerification = {
+        verified:
+          !!value.productId &&
+          r.purchaseVerification?.verified === true &&
+          r.purchaseVerification?.source === "server",
+        source: "server",
+      };
+      value.productUrl =
+        products.find((p) => p.id === value.productId)?.url || "";
+      return value;
+    });
+  const news = get("news").filter(
+    (n) =>
+      n.active !== false &&
+      n.isSample !== true &&
+      (n.status === "published" ||
+        (n.status === "scheduled" &&
+          n.publishAt &&
+          new Date(n.publishAt) <= new Date())),
+  );
+  const fixedFooter = {
+    ...footer,
+    contact: {
+      email: footer.email || "",
+      phone: footer.phone || "",
+      hours: footer.hours || "",
+      isSample: footer.isSample !== false,
+    },
+    socials: (footer.socials || []).map((s) => ({
+      ...s,
+      url: footer[s.name.toLowerCase()] || s.url || null,
+    })),
+    columns: footer.columns || [],
+    payments: (footer.paymentMethods || []).filter(
+      (p) =>
+        p.supported === true &&
+        p.active === true &&
+        settings.manualPayments === true &&
+        String(settings.paymentInstructions || "").trim() &&
+        ["manual", "bank", "bank-transfer"].includes(
+          String(p.id || p.name || "").toLowerCase(),
+        ),
+    ),
+  };
+  return publicUrls({
+    products,
+    categories,
+    hero: {
+      interval: 4000,
+      banners: get("banners")
+        .filter(effective)
+        .filter((b) => !config.production || b.isSample !== true)
+        .filter(
+          (b) => !b.productId || products.some((p) => p.id === b.productId),
+        )
+        .map((b) => {
+          const p = products.find((p) => p.id === b.productId);
+          return {
+            ...b,
+            href: p ? p.url : b.href,
+            discountPercent:
+              p && p.oldPrice > p.price
+                ? Math.round(((p.oldPrice - p.price) / p.oldPrice) * 100)
+                : 0,
+          };
+        }),
+      info: {
+        bonus: {
+          title: "Bonus sistemi",
+          description: (await getConfig("bonus")).active
+            ? "Bonus balansına şəxsi hesabından baxa bilərsən."
+            : "Bonus sistemi hazırda aktiv deyil.",
+        },
+      },
+    },
+    marquee: {
+      speed: settings.marqueeSpeed || 100,
+      items: get("marquee")
+        .filter(effective)
+        .filter((m) => !/^REKLAM$/i.test(m.text?.trim() || ""))
+        .filter(
+          (m) =>
+            !m.campaignId || activeDiscounts.some((d) => d.id === m.campaignId),
+        ),
+    },
+    shelves,
+    community: {
+      reviews,
+      news,
+      benefits: get("benefits").filter(effective),
+      faq: get("faq").filter(effective),
+      footer: fixedFooter,
+      pages: Object.fromEntries(get("pages").map((p) => [p.id, p])),
+    },
+    site: {
+      mode: config.production ? "production" : "demo",
+      settings,
+      header,
+      home,
+      apiOrigin: config.apiOrigin,
+      mood: get("mood")[0] || { enabled: false },
+      integrations: {
+        googleAvailable: googleReady(),
+        emailAvailable: !!settings.emailEnabled && mailReady(),
+        pubgLookupAvailable: pubgLookupReady(),
+        demoCheckoutAvailable:
+          !config.production && settings.demoCheckoutActive !== false,
+      },
+      version: await contentVersion(),
+    },
+    bonus: await getConfig("bonus"),
+  });
+}
+store.get("/storefront-data.js", async (req, res) => {
+  const d = await publicData();
+  // Keep existing informational page text while all editable sections come from PostgreSQL.
+  const code = `window.DigioneProducts=${JSON.stringify(d.products)};window.DigioneCategories=${JSON.stringify(d.categories)};window.DigioneHeroData=${JSON.stringify(d.hero)};window.DigioneMarquee=${JSON.stringify(d.marquee)};window.DigioneCategorySections=${JSON.stringify(d.shelves)};window.DigioneCommunityData=${JSON.stringify(d.community)};window.DigioneSite=${JSON.stringify(d.site)};window.DigioneBonus=${JSON.stringify(d.bonus)};`;
+  res
+    .type("application/javascript")
+    .set("Cache-Control", "no-store")
+    .send(code.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029"));
+});
+store.get("/public", async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await publicData()),
+);
+store.get("/events", async (req, res) => {
+  res.set({
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders();
+  res.write(
+    `event: ready\ndata: ${JSON.stringify({ version: await contentVersion() })}\n\n`,
+  );
+  const listener = (data) =>
+    res.write(`event: content\ndata: ${JSON.stringify(data)}\n\n`);
+  events.on("content", listener);
+  const timer = setInterval(() => res.write(": keepalive\n\n"), 25000);
+  req.on("close", () => {
+    clearInterval(timer);
+    events.off("content", listener);
+  });
+});
+async function walletBalance(customerId) {
+  return Number(
+    (
+      await pool.query(
+        "SELECT coalesce(sum(amount_cents),0) AS balance FROM customer_wallet_ledger WHERE customer_id=$1",
+        [customerId],
+      )
+    ).rows[0].balance,
+  );
+}
+const playerLookupLimit = rateLimit({
+  windowMs: 60000,
+  limit: 8,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    error:
+      "ID yoxlaması üçün cəhd limiti dolub. Bir dəqiqə sonra yenidən yoxlayın.",
+  },
+});
+store.post("/games/pubg/player", playerLookupLimit, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(await lookupPubg(req.body.playerId, req.customer?.id || null));
+});
+store.get("/customer/overview", customerOnly, async (req, res) =>
+  res.json({
+    walletBalanceCents: await walletBalance(req.customer.id),
+    unreadNotifications: Number(
+      (
+        await pool.query(
+          "SELECT count(*) FROM notifications WHERE customer_id=$1 AND read_at IS NULL",
+          [req.customer.id],
+        )
+      ).rows[0].count,
+    ),
+  }),
+);
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+});
+const avatarLimit = rateLimit({
+  windowMs: 900000,
+  limit: 15,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    error: "Şəkil yükləmə limiti keçildi. Bir az sonra yenidən yoxlayın.",
+  },
+});
+store.post(
+  "/customer/avatar",
+  customerOnly,
+  avatarLimit,
+  avatarUpload.single("image"),
+  async (req, res) => {
+    if (!req.file) fail(422, "PNG, JPG, WebP və ya AVIF şəkli seçin.");
+    let image;
+    try {
+      const input = sharp(req.file.buffer, {
+        limitInputPixels: 40000000,
+        animated: false,
+      });
+      const metadata = await input.metadata();
+      if (!["png", "jpeg", "webp", "avif"].includes(metadata.format))
+        fail(422, "Bu şəkil formatına icazə verilmir.");
+      image = await input
+        .rotate()
+        .resize(320, 320, { fit: "cover" })
+        .webp({ quality: 86 })
+        .toBuffer();
+    } catch (error) {
+      if (error.status) throw error;
+      fail(422, "Şəkil oxuna bilmir və ya ölçüsü çox böyükdür.");
+    }
+    const filename = crypto.randomUUID() + ".webp",
+      file = path.join(uploadsRoot, filename),
+      url = "/uploads/" + filename;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, image);
+    try {
+      await transaction(async (client) => {
+        await client.query("UPDATE customers SET avatar=$2 WHERE id=$1", [
+          req.customer.id,
+          url,
+        ]);
+        await audit(
+          client,
+          req.customer,
+          "profile_updated",
+          "customer_profile",
+          req.customer.id,
+          { fields: ["avatar"] },
+        );
+      });
+    } catch (error) {
+      await fs.unlink(file).catch(() => {});
+      throw error;
+    }
+    res.json({ avatar: url });
+  },
+);
+store.get("/customer/summary", customerOnly, async (req, res) => {
+  const customer = req.customer;
+  const orders = (
+    await pool.query(
+      "SELECT id,number,status,payment_status,total_cents,currency,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+      [customer.id],
+    )
+  ).rows;
+  const notifications = (
+    await pool.query(
+      "SELECT * FROM notifications WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 50",
+      [customer.id],
+    )
+  ).rows;
+  const ledger = (
+    await pool.query(
+      "SELECT amount,reason,created_at FROM bonus_ledger WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+      [customer.id],
+    )
+  ).rows;
+  const settings = await getConfig("settings");
+  res.json({
+    customer,
+    stats: {
+      orderCount: Number(
+        (
+          await pool.query("SELECT count(*) FROM orders WHERE customer_id=$1", [
+            customer.id,
+          ])
+        ).rows[0].count,
+      ),
+    },
+    orders,
+    notifications,
+    ledger,
+    balance: await balance(customer.id),
+    walletBalanceCents: await walletBalance(customer.id),
+    unreadNotifications: Number(
+      (
+        await pool.query(
+          "SELECT count(*) FROM notifications WHERE customer_id=$1 AND read_at IS NULL",
+          [customer.id],
+        )
+      ).rows[0].count,
+    ),
+    walletLedger: (
+      await pool.query(
+        "SELECT amount_cents,reason,created_at FROM customer_wallet_ledger WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+        [customer.id],
+      )
+    ).rows,
+    payments: (
+      await pool.query(
+        "SELECT p.id,p.order_id,p.provider,p.reference,p.amount_cents,p.status,p.verified_at,o.number FROM payments p JOIN orders o ON o.id=p.order_id WHERE o.customer_id=$1 ORDER BY p.verified_at DESC LIMIT 100",
+        [customer.id],
+      )
+    ).rows,
+    paymentInstructions: settings.paymentInstructions || "",
+    manualPayments: !!settings.manualPayments,
+  });
+});
+store.get("/demo/checkout/:productId", demoLimit, async (req, res) => {
+  await demoAvailable();
+  const quote = await demoQuote(req.params.productId);
+  if (!/^[a-f0-9]{64}$/.test(req.cookies.dg_demo_checkout || ""))
+    res.cookie("dg_demo_checkout", crypto.randomBytes(32).toString("hex"), {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: config.production,
+      path: "/",
+      maxAge: 7 * 86400000,
+    });
+  res.set("Cache-Control", "no-store").json(quote);
+});
+store.post("/demo/orders", demoLimit, async (req, res) => {
+  const guest = req.cookies.dg_demo_checkout;
+  if (!/^[a-f0-9]{64}$/.test(guest || ""))
+    fail(422, "Sürətli alış pəncərəsini yenidən açın.");
+  const owner = hmac("demo-owner:" + (req.customer?.id || guest));
+  const result = await createDemoOrder(req.customer, owner, req.body);
+  changed();
+  res
+    .set("Cache-Control", "no-store")
+    .status(result.replayed ? 200 : 201)
+    .json(result);
+});
+store.get("/products/:slug", async (req, res) => {
+  const d = await publicData();
+  const product = d.products.find(
+    (p) =>
+      p.slug === req.params.slug ||
+      p.id === req.params.slug ||
+      p.familySlug === req.params.slug,
+  );
+  if (!product) fail(404, "Məhsul tapılmadı.");
+  const familyIds = new Set(
+    d.products
+      .filter(
+        (p) =>
+          p.id === product.id ||
+          (product.familySlug && p.familySlug === product.familySlug),
+      )
+      .map((p) => p.id),
+  );
+  const reviews = d.community.reviews.filter((r) => familyIds.has(r.productId));
+  res.json({
+    product,
+    familyVariants: product.familySlug
+      ? d.products
+          .filter((p) => p.familySlug === product.familySlug)
+          .map((p) => ({
+            sku: p.id,
+            productId: p.id,
+            name: p.variantLabel || p.name,
+            price: p.price,
+            oldPrice: p.oldPrice,
+            image: p.image,
+            region: p.region || "",
+            currency: p.currency || "",
+            inStock: p.inStock,
+            isSample: p.isSample === true,
+          }))
+      : [],
+    categories: d.categories.filter((c) => product.categoryPath.includes(c.id)),
+    reviews,
+    rating: reviews.length
+      ? reviews.reduce((n, r) => n + Number(r.rating), 0) / reviews.length
+      : null,
+    related: d.products
+      .filter(
+        (p) =>
+          p.id !== product.id &&
+          p.categoryId === product.categoryId &&
+          (!product.familySlug || p.familySlug !== product.familySlug),
+      )
+      .slice(0, 6),
+  });
+});
+store.get("/search/popular", async (req, res) => {
+  const data = await publicData(),
+    products = new Map(data.products.map((p) => [p.id, p]));
+  const rows = (
+    await pool.query(
+      "SELECT product_id,sum(searches)::int AS selections FROM catalog_search_popularity WHERE day>=((now() AT TIME ZONE 'Asia/Baku')::date-30) GROUP BY product_id ORDER BY sum(searches) DESC,product_id LIMIT 50",
+    )
+  ).rows;
+  res.json({
+    items: rows
+      .filter((r) => products.has(r.product_id))
+      .slice(0, 8)
+      .map((r) => ({
+        productId: r.product_id,
+        label: products.get(r.product_id).name,
+        query: products.get(r.product_id).name,
+        selections: r.selections,
+      })),
+  });
+});
+store.post("/search/selections", publicLimit, async (req, res) => {
+  const productId = req.body?.productId;
+  if (typeof productId !== "string" || productId.length > 200)
+    fail(422, "Məhsul seçimi etibarlı deyil.");
+  const data = await publicData();
+  if (!data.products.some((p) => p.id === productId))
+    fail(404, "Məhsul tapılmadı.");
+  await pool.query(
+    "INSERT INTO catalog_search_popularity(product_id,day) VALUES($1,(now() AT TIME ZONE 'Asia/Baku')::date) ON CONFLICT(product_id,day) DO UPDATE SET searches=LEAST(catalog_search_popularity.searches+1,100000000)",
+    [productId],
+  );
+  res.status(202).json({ accepted: true });
+});
+store.post(
+  "/customer/checkout/quote",
+  customerOnly,
+  publicLimit,
+  async (req, res) => res.json(await quoteOrder(req.customer, req.body)),
+);
+store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
+  const o = await orderDetails(req.params.id, req.customer.id);
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const money = (n) => (n / 100).toFixed(2) + " AZN";
+  const html =
+    '<!doctype html><html lang="az"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DGN-' +
+    o.number +
+    "</title><style>body{font:16px system-ui;max-width:800px;margin:48px auto;padding:24px;color:#111}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:12px;border-bottom:1px solid #ddd}h1{border-bottom:4px solid #ffd600;padding-bottom:16px}</style><h1>DIGIONE · Sifariş xülasəsi</h1><h2>DGN-" +
+    o.number +
+    "</h2><p>" +
+    esc(
+      new Date(o.created_at).toLocaleString("az-AZ", { timeZone: "Asia/Baku" }),
+    ) +
+    "</p><p>" +
+    esc(o.customer_name) +
+    "</p><table><tr><th>Məhsul</th><th>Miqdar</th><th>Məbləğ</th></tr>" +
+    o.items
+      .map(
+        (i) =>
+          "<tr><td>" +
+          esc(i.name) +
+          (i.variant_name ? " · " + esc(i.variant_name) : "") +
+          "</td><td>" +
+          i.quantity +
+          "</td><td>" +
+          money(i.unit_cents * i.quantity) +
+          "</td></tr>",
+      )
+      .join("") +
+    "</table><p>Endirim: " +
+    money(o.discount_cents) +
+    " · Bonus: " +
+    money(o.bonus_spent) +
+    "</p><h2>Yekun: " +
+    money(o.total_cents) +
+    "</h2><p>Ödəniş: " +
+    (o.payment_status === "paid"
+      ? "Təsdiqləndi"
+      : o.payment_status === "refunded"
+        ? "Geri ödənildi"
+        : "Təsdiqlənməyib") +
+    "</p><p>Bu sifariş xülasəsidir. Fiskal qəbz əvəzi deyil.</p></html>";
+  res
+    .set({
+      "Content-Disposition": 'attachment; filename="DGN-' + o.number + '.html"',
+      "Cache-Control": "no-store",
+    })
+    .type("html")
+    .send(html);
+});
+store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
+  const order = await createOrder(req.customer, req.body);
+  changed();
+  res.status(201).json({ order });
+});
+store.get("/customer/orders/:id", customerOnly, async (req, res) =>
+  res.json(await orderDetails(req.params.id, req.customer.id)),
+);
+async function validCart(items, client) {
+  if (!Array.isArray(items) || items.length > 100)
+    fail(422, "Səbət məlumatı yanlışdır.");
+  const result = [],
+    seen = new Set();
+  for (const item of items) {
+    if (
+      !item ||
+      !Number.isSafeInteger(item.quantity) ||
+      item.quantity < 1 ||
+      item.quantity > 99
+    )
+      fail(422, "Məhsul miqdarı yanlışdır.");
+    const key = cartIdentity(item.id);
+    if (seen.has(key.key)) fail(422, "Səbətdə təkrarlanan məhsul var.");
+    seen.add(key.key);
+    const row = (
+      await client.query(
+        "SELECT data FROM entities WHERE collection='products' AND id=$1 AND deleted_at IS NULL",
+        [key.id],
+      )
+    ).rows[0];
+    if (!row || row.data.active === false)
+      fail(422, "Məhsul artıq aktiv deyil.");
+    selectVariant(row.data, key.sku);
+    result.push({ id: key.key, quantity: item.quantity });
+  }
+  return result;
+}
+store.get("/customer/cart", customerOnly, async (req, res) => {
+  const row = (
+    await pool.query(
+      "SELECT items,updated_at::text AS revision FROM customer_carts WHERE customer_id=$1",
+      [req.customer.id],
+    )
+  ).rows[0];
+  res.json({ items: row?.items || [], updatedAt: row?.revision || null });
+});
+store.put("/customer/cart", customerOnly, async (req, res) => {
+  const result = await transaction(async (client) => {
+    await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE", [
+      req.customer.id,
+    ]);
+    const previous = (
+      await client.query(
+        "SELECT updated_at::text AS revision FROM customer_carts WHERE customer_id=$1",
+        [req.customer.id],
+      )
+    ).rows[0];
+    if (
+      Object.hasOwn(req.body, "updatedAt") &&
+      (previous?.revision || null) !== req.body.updatedAt
+    )
+      fail(409, "Səbət başqa cihazda dəyişib. Yeniləyib təkrar cəhd edin.");
+    const items = await validCart(req.body.items, client);
+    const row = (
+      await client.query(
+        "INSERT INTO customer_carts(customer_id,items) VALUES($1,$2) ON CONFLICT(customer_id) DO UPDATE SET items=$2,updated_at=clock_timestamp() RETURNING updated_at::text AS revision",
+        [req.customer.id, JSON.stringify(items)],
+      )
+    ).rows[0];
+    return { items, updatedAt: row.revision };
+  });
+  res.json(result);
+});
+store.get("/customer/review-products", customerOnly, async (req, res) => {
+  const rows = (
+    await pool.query(
+      "SELECT DISTINCT ON (i.product_id) i.product_id AS id,i.name FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.customer_id=$1 AND o.status='completed' AND o.payment_status='paid' ORDER BY i.product_id,o.created_at DESC",
+      [req.customer.id],
+    )
+  ).rows;
+  res.json({ items: rows });
+});
+store.post("/customer/reviews", customerOnly, publicLimit, async (req, res) => {
+  const name = String(req.body.fullName || "").trim(),
+    text = String(req.body.text || "").trim(),
+    rating = Number(req.body.rating);
+  if (
+    name.length < 3 ||
+    name.length > 80 ||
+    text.length < 20 ||
+    text.length > 600 ||
+    !Number.isInteger(rating) ||
+    rating < 1 ||
+    rating > 5
+  )
+    fail(422, "Ad, 1–5 ulduz və 20–600 simvolluq rəy daxil edin.");
+  await transaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+      "review:" + req.customer.id,
+    ]);
+    if (
+      (
+        await client.query(
+          "SELECT 1 FROM entities WHERE collection='reviews' AND data->>'customerId'=$1 AND created_at>now()-interval '24 hours' AND deleted_at IS NULL",
+          [req.customer.id],
+        )
+      ).rowCount
+    )
+      fail(429, "24 saat ərzində yalnız bir rəy göndərmək olar.");
+    const productId =
+      typeof req.body.productId === "string" ? req.body.productId : null;
+    const purchase = productId
+      ? (
+          await client.query(
+            "SELECT i.name,o.id FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.customer_id=$1 AND i.product_id=$2 AND o.status='completed' AND o.payment_status='paid' ORDER BY o.created_at DESC LIMIT 1",
+            [req.customer.id, productId],
+          )
+        ).rows[0]
+      : null;
+    if (productId && !purchase)
+      fail(403, "Məhsula rəy yazmaq üçün tamamlanmış alış tələb olunur.");
+    await client.query(
+      "INSERT INTO entities(collection,id,data) VALUES('reviews',$1,$2)",
+      [
+        crypto.randomUUID(),
+        {
+          name,
+          text,
+          rating,
+          customerId: req.customer.id,
+          ...(productId ? { productId, productName: purchase.name } : {}),
+          avatar: req.customer.avatar || "",
+          date: new Date().toISOString().slice(0, 10),
+          status: "pending",
+          active: true,
+          isSample: false,
+          purchaseVerification: {
+            verified: !!purchase,
+            source: "server",
+            ...(purchase ? { orderId: purchase.id } : {}),
+          },
+        },
+      ],
+    );
+  });
+  changed();
+  res.status(201).json({ accepted: true, status: "pending" });
+});
+store.post("/customer/support", customerOnly, publicLimit, async (req, res) => {
+  const subject = String(req.body.subject || "").trim(),
+    message = String(req.body.message || "").trim();
+  if (
+    subject.length < 3 ||
+    subject.length > 160 ||
+    message.length < 10 ||
+    message.length > 8000
+  )
+    fail(422, "Mövzu və ən azı 10 simvolluq mesaj yazın.");
+  await pool.query(
+    "INSERT INTO entities(collection,id,data) VALUES('support',$1,$2)",
+    [
+      crypto.randomUUID(),
+      {
+        subject,
+        message,
+        customerId: req.customer.id,
+        name: req.customer.name,
+        status: "open",
+        active: true,
+      },
+    ],
+  );
+  res.status(201).json({ ok: true });
+});
+store.get("/customer/support", customerOnly, async (req, res) =>
+  res.json({
+    items: (
+      await pool.query(
+        "SELECT id,data,created_at,updated_at FROM entities WHERE collection='support' AND data->>'customerId'=$1 AND deleted_at IS NULL ORDER BY created_at DESC",
+        [req.customer.id],
+      )
+    ).rows,
+  }),
+);
+store.post("/subscribe", publicLimit, async (req, res) => {
+  const email = String(req.body.email || "")
+    .trim()
+    .toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
+    fail(422, "E-poçt ünvanı yanlışdır.");
+  const settings = await getConfig("settings");
+  if (!settings.emailEnabled || !mailReady())
+    fail(
+      503,
+      "Abunəlik xidməti aktiv deyil: SMTP qoşulmayıb. E-poçt qeydə alınmadı.",
+    );
+  const token = random();
+  await pool.query(
+    "INSERT INTO subscriptions(email,token_hash,expires_at) VALUES($1,$2,now()+interval '24 hours') ON CONFLICT(email) DO UPDATE SET token_hash=$2,expires_at=now()+interval '24 hours'",
+    [email, hash(token)],
+  );
+  const result = await sendMail(
+    email,
+    "Digione.az abunəliyini təsdiqlə",
+    `Abunəliyi təsdiqləmək üçün bu keçidi açın: ${config.origin}/api/subscribe/confirm?token=${token}`,
+  );
+  if (!result.sent)
+    fail(503, "Təsdiq məktubu göndərilmədi. Bir az sonra yenidən cəhd edin.");
+  res.json({ accepted: true });
+});
+store.get("/subscribe/confirm", async (req, res) => {
+  const result = await pool.query(
+    "UPDATE subscriptions SET status='confirmed',confirmed_at=now(),token_hash=NULL WHERE token_hash=$1 AND expires_at>now() RETURNING id",
+    [hash(req.query.token)],
+  );
+  res
+    .type("html")
+    .status(result.rowCount ? 200 : 400)
+    .send(
+      `<!doctype html><html lang="az"><meta charset="utf-8"><title>Digione.az abunəlik</title><h1>${result.rowCount ? "Abunəlik təsdiqləndi." : "Keçid etibarlı deyil və ya müddəti bitib."}</h1><a href="/">Ana səhifə</a></html>`,
+    );
+});
+store.post("/payments/webhook", publicLimit, async (req, res) => {
+  if (!config.webhookSecret) fail(503, "Ödəniş inteqrasiyası qoşulmayıb.");
+  const timestamp = req.get("x-payment-timestamp");
+  const signature = req.get("x-payment-signature");
+  if (
+    !/^\d{10}$/.test(timestamp || "") ||
+    Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
+  )
+    fail(401, "Webhook vaxtı etibarlı deyil.");
+  const expected = crypto
+    .createHmac("sha256", config.webhookSecret)
+    .update(timestamp + ".")
+    .update(req.rawBody || Buffer.alloc(0))
+    .digest("hex");
+  if (!equal(signature, expected)) fail(401, "Webhook imzası yanlışdır.");
+  const body = req.body;
+  if (
+    !/^[a-zA-Z0-9_-]{3,100}$/.test(body.eventId || "") ||
+    !Number.isSafeInteger(body.amountCents) ||
+    body.status !== "paid" ||
+    !/^[-a-f0-9]{36}$/i.test(body.orderId || "")
+  )
+    fail(422, "Webhook məlumatı yanlışdır.");
+  await transaction(async (client) => {
+    const previous = (
+      await client.query(
+        "SELECT payload_hash FROM webhook_events WHERE provider='configured' AND event_id=$1",
+        [body.eventId],
+      )
+    ).rows[0];
+    const digest = hash(req.rawBody);
+    if (previous) {
+      if (previous.payload_hash !== digest)
+        fail(409, "Eyni hadisə fərqli məzmunla göndərilib.");
+      return;
+    }
+    const inserted = await client.query(
+      "INSERT INTO webhook_events(provider,event_id,payload_hash) VALUES('configured',$1,$2) ON CONFLICT DO NOTHING RETURNING event_id",
+      [body.eventId, digest],
+    );
+    if (!inserted.rowCount) {
+      const concurrent = (
+        await client.query(
+          "SELECT payload_hash FROM webhook_events WHERE provider='configured' AND event_id=$1",
+          [body.eventId],
+        )
+      ).rows[0];
+      if (concurrent?.payload_hash !== digest)
+        fail(409, "Eyni hadisə fərqli məzmunla göndərilib.");
+      return;
+    }
+    await confirmPayment(client, body.orderId, {
+      provider: "configured",
+      reference: body.eventId,
+      amount: body.amountCents,
+      currency: body.currency,
+    });
+  });
+  try {
+    await transaction((client) => fulfill(client, body.orderId));
+  } catch (error) {
+    if (error.status !== 409) throw error;
+  }
+  changed();
+  res.json({ accepted: true });
+});
