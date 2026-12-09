@@ -20,6 +20,7 @@ export const backupsRoot = path.resolve(
 );
 export const config = {
   production: process.env.NODE_ENV === "production",
+  rewardsParticipation: process.env.REWARDS_PARTICIPATION_ENABLED === "true",
   host: process.env.HOST || "127.0.0.1",
   port: Number(process.env.PORT || 4173),
   origin: process.env.APP_ORIGIN || "http://127.0.0.1:4173",

@@ -1,8 +1,9 @@
-import {recordLegal,assertWheelReviewed,legalLock} from './legal-core.js';
+import { recordLegal, assertWheelReviewed, legalLock } from "./legal-core.js";
 import {
   wheelPrizes,
   getWheelSettings,
   wheelEligibility,
+  wheelRuntime,
 } from "./wheel-settings.js";
 import crypto from "node:crypto";
 import { Router } from "express";
@@ -44,6 +45,7 @@ function record(row) {
     playerId: row.player_id,
     claimedAt: row.claimed_at,
     createdAt: row.created_at,
+    campaignVersion: row.campaign_version ?? null,
     day: String(row.spin_day).slice(0, 10),
   };
 }
@@ -52,10 +54,22 @@ async function available() {
     fail(503, "Texniki xidmət zamanı çarx müvəqqəti bağlıdır.");
 }
 export async function wheelState(customerId) {
-  let legallyEnabled=true;try{await assertWheelReviewed();}catch{legallyEnabled=false;}
+  let legallyEnabled = true;
+  try {
+    await assertWheelReviewed();
+  } catch {
+    legallyEnabled = false;
+  }
   const settings = await getWheelSettings();
+  const runtime = wheelRuntime(settings);
   const eligibility = await wheelEligibility(customerId, settings);
   const time = await clock();
+  const counts = (
+    await pool.query(
+      "SELECT count(*) FILTER(WHERE spin_day=$2::date)::int AS today,count(*) FILTER(WHERE created_at >= (date_trunc('week',now() AT TIME ZONE 'Asia/Baku') AT TIME ZONE 'Asia/Baku'))::int AS week FROM lucky_spins WHERE customer_id=$1",
+      [customerId, time.day],
+    )
+  ).rows[0];
   const rows = (
     await pool.query(
       "SELECT *,spin_day::text AS spin_day FROM lucky_spins WHERE customer_id=$1 ORDER BY created_at DESC,id LIMIT 30",
@@ -63,19 +77,45 @@ export async function wheelState(customerId) {
     )
   ).rows;
   const current = rows.find((row) => row.spin_day === time.day);
+  const lastReward=rows.find(row=>row.prize.kind!=='empty') || (rows.length===30 ? (await pool.query("SELECT *,spin_day::text AS spin_day FROM lucky_spins WHERE customer_id=$1 AND prize->>'kind'<>'empty' ORDER BY created_at DESC,id LIMIT 1",[customerId])).rows[0] : null);
   return {
+    lastReward:lastReward?record(lastReward):null,
     day: time.day,
     canSpin:
-      settings.enabled && legallyEnabled &&
+      runtime.enabled &&
+      legallyEnabled &&
       eligibility.eligible &&
-      rows.filter((r) => r.spin_day === time.day).length < settings.dailyLimit,
-    enabled: settings.enabled && legallyEnabled,
-    legalReviewPending:!legallyEnabled,
+      counts.today < settings.dailyLimit &&
+      counts.week < settings.weeklyLimit,
+    enabled: runtime.enabled && legallyEnabled,
+    status: runtime.status,
+    legalReviewPending: !legallyEnabled,
     dailyLimit: settings.dailyLimit,
     eligibility,
-    spinsToday: rows.filter((r) => r.spin_day === time.day).length,
+    spinsToday: counts.today,
+    spinsThisWeek: counts.week,
+    remainingSpins:
+      runtime.enabled && legallyEnabled && eligibility.eligible
+        ? Math.max(
+            0,
+            Math.min(
+              settings.dailyLimit - counts.today,
+              settings.weeklyLimit - counts.week,
+            ),
+          )
+        : 0,
     serverNow: time.now,
-    nextAvailableAt: current ? time.next_at : null,
+    nextAvailableAt: !runtime.enabled
+      ? settings.startsAt || null
+      : counts.week >= settings.weeklyLimit
+        ? (
+            await pool.query(
+              "SELECT ((date_trunc('week',now() AT TIME ZONE 'Asia/Baku')+interval '1 week') AT TIME ZONE 'Asia/Baku') AS at",
+            )
+          ).rows[0].at
+        : counts.today >= settings.dailyLimit
+          ? time.next_at
+          : null,
     currentSpin: current ? record(current) : null,
     history: rows.map(record),
     bonusBalance: await balance(customerId),
@@ -96,8 +136,15 @@ export async function spinWheel(
     fail(422, "Əməliyyat açarı etibarlı deyil. Pəncərəni yenidən açın.");
   return transaction(async (client) => {
     await legalLock(client);
+    if (!wheelRuntime(await getWheelSettings(client)).enabled)
+      fail(403, "Bu funksiya hazırda hazırlanır. Real iştirak deaktivdir.");
     await assertWheelReviewed(client);
-    await recordLegal(client,"wheel",{type:"customer",id:customer.id},input.legal);
+    await recordLegal(
+      client,
+      "wheel",
+      { type: "customer", id: customer.id },
+      input.legal,
+    );
     if (
       !(
         await client.query(
@@ -135,6 +182,14 @@ export async function spinWheel(
         "Bugünkü pulsuz şansından artıq istifadə etmisən. Növbəti gün yenidən yoxla.",
       );
     if (!settings.enabled) fail(503, "Şans çarxı hazırda deaktivdir.");
+    const weeklyCount = (
+      await client.query(
+        "SELECT count(*)::int AS n FROM lucky_spins WHERE customer_id=$1 AND created_at>=(date_trunc('week',now() AT TIME ZONE 'Asia/Baku') AT TIME ZONE 'Asia/Baku')",
+        [customer.id],
+      )
+    ).rows[0].n;
+    if (weeklyCount >= settings.weeklyLimit)
+      fail(409, "Həftəlik iştirak limitinə çatmısınız.");
     const eligibility = await wheelEligibility(customer.id, settings, client);
     if (!eligibility.eligible)
       fail(
@@ -142,6 +197,8 @@ export async function spinWheel(
         "İştirak üçün gündəlik və ya həftəlik alış-veriş şərtini yerinə yetirin.",
       );
     const selected = selectWheelPrize(draw(), settings.prizes);
+    if (selected.quantity === 0)
+      fail(409, "Bu mükafatın ehtiyatı bitib. Kampaniya yenilənməlidir.");
     const prize = {
         ...selected,
         ...(selected.kind === "bonus"
@@ -201,6 +258,24 @@ export async function spinWheel(
         ],
       )
     ).rows[0];
+    await client.query(
+      "UPDATE lucky_spins SET campaign_version=$2 WHERE id=$1",
+      [id, settings.campaignVersion],
+    );
+    row.campaign_version = settings.campaignVersion;
+    if (selected.quantity != null) {
+      await client.query(
+        "UPDATE entities SET data=jsonb_set(data,'{prizes}',$1::jsonb)||CASE WHEN $2 THEN '{\"enabled\":false,\"status\":\"inactive\"}'::jsonb ELSE '{}'::jsonb END,updated_at=now() WHERE collection='wheel' AND id='main'",
+        [
+          JSON.stringify(
+            settings.prizes.map((p) =>
+              p.key === selected.key ? { ...p, quantity: p.quantity - 1 } : p,
+            ),
+          ),
+          selected.quantity === 1,
+        ],
+      );
+    }
     if (points)
       await client.query(
         "INSERT INTO bonus_ledger(customer_id,amount,reason,source_key) VALUES($1,$2,$3,$4)",
@@ -228,6 +303,8 @@ export async function spinWheel(
   });
 }
 export async function claimWheelUc(customerId, id, value) {
+  if (!wheelRuntime(await getWheelSettings()).enabled)
+    fail(403, "Real mükafat əməliyyatları hazırda deaktivdir.");
   if (
     !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
       id || "",
@@ -277,14 +354,23 @@ const limit = rateLimit({
 });
 luckyWheel.get("/catalog", async (req, res) => {
   const settings = await getWheelSettings();
-  let legallyEnabled=true;try{await assertWheelReviewed();}catch{legallyEnabled=false;}
+  let legallyEnabled = true;
+  try {
+    await assertWheelReviewed();
+  } catch {
+    legallyEnabled = false;
+  }
   res.json({
-    prizes: settings.prizes.map(({ weight, ...p }) => p),
+    settings: { ...settings, prizes: undefined, campaignVersion: undefined },
+    status: wheelRuntime(settings).status,
+    prizes: settings.prizes
+      .filter((p) => p.active && p.weight > 0)
+      .map(({ weight, ...p }) => p),
     rules: settings.prizes
       .filter((p) => p.active)
       .map((p) => ({ name: p.name, probability: p.weight })),
-    enabled: settings.enabled && legallyEnabled,
-    legalReviewPending:!legallyEnabled,
+    enabled: wheelRuntime(settings).enabled && legallyEnabled,
+    legalReviewPending: !legallyEnabled,
     dailyLimit: settings.dailyLimit,
     dailyMinimum: settings.dailyMinimum,
     weeklyMinimum: settings.weeklyMinimum,

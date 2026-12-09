@@ -281,11 +281,13 @@ export async function customerLegalGate(req, res, next) {
   next();
 }
 export async function campaignSnapshot(client = pool) {
+  const { campaignVersion, ...settings } = await getWheelSettings(client, true);
   return {
-    ...(await getWheelSettings(client, true)),
+    ...settings,
+    prizes: settings.prizes.map(({ quantity, ...prize }) => prize),
     timezone: "Asia/Baku",
     couponValidityDays: 30,
-    weeklySpinLimit: null,
+    weeklySpinLimit: settings.weeklyLimit,
   };
 }
 export async function assertWheelReviewed(client = pool) {

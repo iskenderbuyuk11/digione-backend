@@ -2275,7 +2275,8 @@ test("Wheel API requires login, prevents concurrent and refreshed daily spins, a
   assert.equal((await guest.get("/api/wheel/state")).status, 401);
   const catalog = await guest.get("/api/wheel/catalog");
   assert.equal(catalog.status, 200);
-  assert.equal(catalog.body.prizes.length, 9);
+  assert.equal(catalog.body.prizes.length, 7);
+  assert.ok(catalog.body.prizes.every(p=>p.active));
   await qualifyWheel(customerId);
   const initial = await customer.get("/api/wheel/state");
   assert.equal(initial.body.canSpin, true);

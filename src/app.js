@@ -27,6 +27,7 @@ import { store, publicData } from "./storefront.js";
 import { integrations } from "./integrations.js";
 import { customerDashboard } from "./customer.js";
 import { luckyWheel } from "./lucky-wheel.js";
+import { rewards } from "./rewards.js";
 import { support, chat } from "./support.js";
 import { streamer } from "./streamer.js";
 export function createApp() {
@@ -206,6 +207,8 @@ export function createApp() {
   app.use("/api/admin", admin);
   app.use("/api/customer", customerDashboard);
   app.use("/api/wheel", luckyWheel);
+  app.use("/api/rewards", rewards);
+  app.get(["/rewards","/rewards/wheel"],(req,res)=>sendPage(res,"pages/rewards.html"));
   app.use("/api/support", support);
   app.use("/api/chat", chat);
   app.use("/api", store);

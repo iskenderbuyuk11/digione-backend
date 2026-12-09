@@ -34,6 +34,8 @@ const imageUrl = (p) =>
 const privatePath =
   /^\/(?:api|admin|support-admin|streamer|widget|dashboard|widgets|my-widgets|contracts|guide|notifications|settings|profile|profil|balance|bonuses|favorites|cart|checkout|support|login|register|forgot-password|reset-password|verify-email|resend-verification|maintenance)(?:\/|$)/;
 const pages = {
+  "/rewards": ["Mükafatlar", "Digione mükafatları, bonus balansı və şəxsi iştirak tarixçəsi."],
+  "/rewards/wheel": ["Şans çarxı", "Şans çarxının statusu, iştirak şərtləri və mükafat qaydaları."],
   "/": [
     "Rəqəmsal məhsullar",
     "Oyun kartları və rəqəmsal məhsullar. Qiymət, region və çatdırılma şərtlərini müqayisə et.",

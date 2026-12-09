@@ -10,6 +10,8 @@ export async function approveTestWheel() {
       ["localhost", "127.0.0.1"].includes(db.hostname),
     "Never write test approvals outside an isolated local database",
   );
+  config.rewardsParticipation = true;
+  await pool.query(`UPDATE entities SET data=data||'{"enabled":true,"status":"active"}'::jsonb WHERE collection='wheel' AND id='main'`);
   const actual = await campaignSnapshot();
   await pool.query(
     "UPDATE company_legal_settings SET wheel_review=$1 WHERE id=true",

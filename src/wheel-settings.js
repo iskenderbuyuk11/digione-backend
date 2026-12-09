@@ -1,5 +1,25 @@
 import { pool, fail } from "./db.js";
 import { z } from "zod";
+import { config } from "./config.js";
+export function wheelRuntime(settings, now = Date.now()) {
+  const inWindow =
+    (!settings.startsAt || Date.parse(settings.startsAt) <= now) &&
+    (!settings.endsAt || Date.parse(settings.endsAt) > now);
+  const enabled =
+    config.rewardsParticipation &&
+    settings.enabled &&
+    settings.status === "active" &&
+    inWindow;
+  return {
+    enabled,
+    status: !config.rewardsParticipation
+      ? "coming_soon"
+      : !inWindow
+        ? "inactive"
+        : settings.status,
+    participationReleased: config.rewardsParticipation,
+  };
+}
 export const wheelPrizes = Object.freeze(
   [
     {
@@ -90,12 +110,33 @@ export const wheelPrizes = Object.freeze(
       color: "#354d68",
     },
   ].map((prize, index) =>
-    Object.freeze({ ...prize, index, active: prize.weight > 0 }),
+    Object.freeze({
+      ...prize,
+      color: index % 2 ? "#181818" : "#ffd600",
+      index,
+      active: prize.weight > 0,
+    }),
   ),
 );
 
 export const defaultWheel = {
-  enabled: true,
+  enabled: false,
+  status: "coming_soon",
+  statusMessage:
+    "Bu funksiya hazırda hazırlanır. Tezliklə istifadənizə təqdim olunacaq.",
+  weeklyLimit: 7,
+  eligibilityRule: "any",
+  startsAt: "",
+  endsAt: "",
+  legalDocument: "/legal/campaign-rules",
+  title: "Şans çarxı",
+  description:
+    "Alış-verişini yeni imkanlara çevir. İştirak şərtlərini və mükafatlarını bir yerdə izlə.",
+  buttonText: "Çarxı fırlat",
+  resultText: "Mükafatın hazırdır",
+  animationSeconds: 6,
+  logo: "/assets/brands/digione-mark-light.png",
+  soundEnabled: false,
   dailyLimit: 1,
   dailyMinimum: 5,
   weeklyMinimum: 25,
@@ -111,6 +152,7 @@ export function validateWheel(input) {
     valueCents: z.number().int().min(0).max(100000000).optional(),
     weight: z.number().min(0).max(100).multipleOf(0.01),
     active: z.boolean(),
+    quantity: z.number().int().min(0).max(1000000).nullable().optional(),
     art: z.enum(["phone", "watch", "coins", "ticket", "uc", "orbit", "spin"]),
     color: z.string().regex(/^#[a-f0-9]{6}$/i),
     image: z
@@ -122,6 +164,47 @@ export function validateWheel(input) {
   const result = z
     .object({
       enabled: z.boolean(),
+      status: z
+        .enum(["active", "inactive", "maintenance", "coming_soon"])
+        .default("coming_soon"),
+      statusMessage: z
+        .string()
+        .trim()
+        .max(300)
+        .default(defaultWheel.statusMessage),
+      weeklyLimit: z.number().int().min(1).max(140).default(7),
+      eligibilityRule: z.enum(["any", "both"]).default("any"),
+      startsAt: z
+        .union([z.literal(""), z.iso.datetime({ offset: true })])
+        .default(""),
+      endsAt: z
+        .union([z.literal(""), z.iso.datetime({ offset: true })])
+        .default(""),
+      legalDocument: z
+        .string()
+        .regex(/^\/legal(?:\/[a-z0-9-]+)?$/)
+        .default("/legal/campaign-rules"),
+      title: z.string().trim().min(1).max(100).default(defaultWheel.title),
+      description: z.string().trim().max(500).default(defaultWheel.description),
+      buttonText: z
+        .string()
+        .trim()
+        .min(1)
+        .max(40)
+        .default(defaultWheel.buttonText),
+      resultText: z
+        .string()
+        .trim()
+        .min(1)
+        .max(120)
+        .default(defaultWheel.resultText),
+      animationSeconds: z.number().min(2).max(15).default(6),
+      logo: z
+        .string()
+        .regex(/^\/(?:assets\/[a-zA-Z0-9_./-]+|uploads\/[a-zA-Z0-9_.-]+)$/)
+        .max(300)
+        .default(defaultWheel.logo),
+      soundEnabled: z.boolean().default(false),
       dailyLimit: z.number().int().min(1).max(20),
       dailyMinimum: z.number().min(0).max(10000),
       weeklyMinimum: z.number().min(0).max(10000),
@@ -131,6 +214,13 @@ export function validateWheel(input) {
   if (!result.success)
     fail(422, "Mükafatın adı, rəngi, məbləği, ehtimalı və limitləri yoxlayın.");
   const v = result.data;
+  if (v.prizes.some((p) => p.active && p.weight > 0 && p.quantity === 0))
+    fail(
+      422,
+      "Aktiv mükafatın mövcud sayı sıfır ola bilməz. Ehtiyatı artırın və ya mükafatı deaktiv edin.",
+    );
+  if (v.startsAt && v.endsAt && Date.parse(v.endsAt) <= Date.parse(v.startsAt))
+    fail(422, "Bitmə tarixi başlanğıcdan sonra olmalıdır.");
   if (new Set(v.prizes.map((p) => p.key)).size !== v.prizes.length)
     fail(422, "Mükafat açarları təkrar ola bilməz.");
   v.prizes = v.prizes.map((p, index) => ({
@@ -162,14 +252,15 @@ export function validateWheel(input) {
 export async function getWheelSettings(client = pool, lock = false) {
   const row = (
     await client.query(
-      "SELECT data FROM entities WHERE collection='wheel' AND id='main' AND deleted_at IS NULL" +
-        (lock ? " FOR SHARE" : ""),
+      "SELECT data,version FROM entities WHERE collection='wheel' AND id='main' AND deleted_at IS NULL" +
+        (lock ? " FOR UPDATE" : ""),
     )
   ).rows[0];
   return row
     ? {
         ...defaultWheel,
         ...row.data,
+        campaignVersion: row.version,
         prizes: (row.data.prizes || wheelPrizes).map((p, index) => ({
           ...p,
           index,
@@ -196,6 +287,9 @@ export async function wheelEligibility(customerId, settings, client = pool) {
     weeklyTargetCents: weeklyTarget,
     dailyRemainingCents: Math.max(0, dailyTarget - daily),
     weeklyRemainingCents: Math.max(0, weeklyTarget - weekly),
-    eligible: daily >= dailyTarget || weekly >= weeklyTarget,
+    eligible:
+      settings.eligibilityRule === "both"
+        ? daily >= dailyTarget && weekly >= weeklyTarget
+        : daily >= dailyTarget || weekly >= weeklyTarget,
   };
 }
