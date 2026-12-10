@@ -2626,7 +2626,10 @@ test("Product details keep each SKU name, exact subcategory siblings and real pr
     pubgSection: "abunelikler",
     active: true,
   });
-  await pool.query("UPDATE entities SET data=data||jsonb_build_object('pubgSection',CASE WHEN id=$1 THEN 'id-yukleme' ELSE 'abunelikler' END) WHERE collection='categories' AND id IN ($1,$2)",[sub,other]);
+  await pool.query(
+    "UPDATE entities SET data=data||jsonb_build_object('pubgSection',CASE WHEN id=$1 THEN 'id-yukleme' ELSE 'abunelikler' END) WHERE collection='categories' AND id IN ($1,$2)",
+    [sub, other],
+  );
   const base = {
     categoryId: sub,
     price: 10,
@@ -2674,4 +2677,47 @@ test("Product details keep each SKU name, exact subcategory siblings and real pr
       .items[0].game_account,
     {},
   );
+});
+
+test("Admin command search finds customers and orders only with their read permissions", async () => {
+  const c = (
+    await pool.query("SELECT id,name,email FROM customers WHERE id=$1", [
+      customerId,
+    ])
+  ).rows[0];
+  assert.ok(c);
+  const found = await owner.get(
+    "/api/admin/search?q=" + encodeURIComponent(c.email),
+  );
+  assert.equal(found.status, 200);
+  assert.ok(
+    found.body.items.some((r) => r.collection === "customers" && r.id === c.id),
+  );
+  const limited = await contentManager.get(
+    "/api/admin/search?q=" + encodeURIComponent(c.email),
+  );
+  assert.equal(limited.status, 200);
+  assert.ok(
+    !limited.body.items.some((r) =>
+      ["customers", "orders"].includes(r.collection),
+    ),
+  );
+  const order = (
+    await pool.query(
+      "SELECT id,number FROM orders ORDER BY created_at DESC LIMIT 1",
+    )
+  ).rows[0];
+  if (order) {
+    const result = await owner.get(
+      "/api/admin/search?q=" + encodeURIComponent("DGN-" + order.number),
+    );
+    assert.equal(result.status, 200);
+    assert.ok(
+      result.body.items.some(
+        (r) => r.collection === "orders" && r.id === order.id,
+      ),
+    );
+  }
+  assert.deepEqual((await owner.get("/api/admin/search?q=a")).body.items, []);
+  assert.equal((await customer.get("/api/admin/search?q=Steam")).status, 401);
 });

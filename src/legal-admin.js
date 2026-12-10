@@ -90,7 +90,7 @@ r.get("/documents", perm(), async (req, res) =>
     },
     items: (
       await pool.query(
-        `SELECT d.*,coalesce((SELECT jsonb_agg(jsonb_build_object('id',v.id,'version',v.version,'status',v.status,'effective_at',v.effective_at,'created_at',v.created_at) ORDER BY v.created_at DESC) FROM legal_document_versions v WHERE v.document_id=d.id),'[]') AS versions FROM legal_documents d ORDER BY d.category,d.title`,
+        `SELECT d.*,coalesce((SELECT jsonb_agg(jsonb_build_object('id',v.id,'title',v.title,'version',v.version,'status',v.status,'effective_at',v.effective_at,'created_at',v.created_at) ORDER BY v.created_at DESC,v.id) FROM legal_document_versions v WHERE v.document_id=d.id),'[]') AS versions FROM legal_documents d ORDER BY d.category,d.title`,
       )
     ).rows,
   }),
@@ -253,7 +253,7 @@ function validateCompany(data) {
     if (typeof data[key] !== "string" || !data[key].trim())
       fail(
         422,
-        "Şirkət rekvizitləri və hüquqi reyestr tamamlanmalıdır: " + key,
+        "Sahibkar rekvizitləri və hüquqi reyestr tamamlanmalıdır: " + key,
       );
   if (data.confirmed !== true) fail(422, "Rekvizitlər təsdiqlənməyib.");
   if (
@@ -325,6 +325,18 @@ r.put("/company", perm("update", "legal-company"), async (req, res) => {
     ),
     req.body.data,
   );
+  if (data.publicDetailsConfirmed === true) {
+    const requiredPublicFields = z.object({
+      legalName: z.string().trim().min(1),
+      status: z.literal("Fərdi sahibkar"),
+      taxId: z.string().regex(/^\d{10}$/),
+      address: z.string().trim().min(1),
+      email: z.email(),
+      phone: z.string().regex(/^\+?[\d ()-]{7,25}$/),
+    });
+    if (!requiredPublicFields.safeParse(data).success)
+      fail(422, "Açıq rekvizitlər üçün ad, fərdi sahibkar statusu, 10 rəqəmli VÖEN, ünvan, e-poçt və telefon daxil edin.");
+  }
   if (data.confirmed) validateCompany(data);
   await transaction(async (c) => {
     await legalLock(c);
@@ -334,6 +346,7 @@ r.put("/company", perm("update", "legal-company"), async (req, res) => {
     );
     await legalAudit(c, req.admin, "company-settings", "company", {
       confirmed: !!data.confirmed,
+      publicDetailsConfirmed: data.publicDetailsConfirmed === true,
       fields: Object.keys(data),
     });
   });

@@ -3,7 +3,15 @@ import { z } from "zod";
 import { pool, transaction, audit, fail } from "./db.js";
 import { requirePermission } from "./modules.js";
 import { events } from "./events.js";
-import { parse, contentSchemaFor, activity } from "./streamer-core.js";
+import {
+  parse,
+  contentSchemaFor,
+  activity,
+  streamerCatalog,
+  widgetTypes,
+  defaultTexts,
+} from "./streamer-core.js";
+import { config } from "./config.js";
 export const streamerAdmin = Router();
 streamerAdmin.get(
   "/streamers",
@@ -88,7 +96,13 @@ streamerAdmin.get(
     res.json({
       types: (
         await pool.query("SELECT * FROM streamer_widget_types ORDER BY id")
-      ).rows,
+      ).rows.map((row) => ({
+        ...row,
+        ...widgetTypes.find((type) => type.id === row.id),
+      })),
+      catalog: await streamerCatalog(),
+      defaultTexts,
+      site: config.origin,
     }),
 );
 streamerAdmin.put(

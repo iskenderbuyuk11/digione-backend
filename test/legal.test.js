@@ -165,16 +165,29 @@ after(async () => {
   mock.restoreAll();
   await pool.end();
 });
-test("Legal: all 43 detailed drafts stay private; publication and admin writes require authority", async () => {
+test("Legal: individual trader drafts stay private while approved seller details are public", async () => {
   const rows = (await pool.query("SELECT * FROM legal_document_versions")).rows;
-  assert.equal(rows.length, 43);
-  assert.ok(
-    rows.every((v) => v.status === "draft" && v.body_html.length > 2200),
-  );
+  assert.equal(rows.filter((v) => v.version === "1.0").length, 43);
+  const revisions = rows.filter((v) => v.version === "2026.12.11");
+  assert.equal(revisions.length, 16);
+  assert.ok(rows.every((v) => v.status === "draft"));
+  assert.ok(revisions.every((v) => v.content_hash === digest(v.body_html) && !v.effective_at && v.sources.every((s) => s.url.startsWith("https://"))));
+  const trader = (await buyer.get("/api/legal/company")).body;
+  assert.equal(trader.company.legalName, "Isgandar Pashayev");
+  assert.equal(trader.company.status, "Fərdi sahibkar");
+  assert.match(trader.company.taxId, /^\d{10}$/);
+  assert.ok(!Object.hasOwn(trader.company, "processingRegistry"));
+  assert.equal(trader.enforcementEnabled, false);
+  assert.deepEqual(trader.documentSlugs, []);
+  const profile = (await admin.get("/api/admin/legal/company")).body.settings.data;
+  assert.equal((await send(admin, "put", "admin/legal/company", { data: { ...profile, taxId: "000", publicDetailsConfirmed: true } })).status, 422);
+  assert.equal((await send(admin, "put", "admin/legal/company", { data: { ...profile, publicDetailsConfirmed: false } })).status, 200);
+  assert.equal((await buyer.get("/api/legal/company")).body.company, null);
+  assert.equal((await send(admin, "put", "admin/legal/company", { data: profile })).status, 200);
   assert.equal((await buyer.get("/api/legal/documents")).body.items.length, 0);
   assert.equal((await buyer.get("/api/legal/documents/terms")).status, 404);
   assert.equal((await buyer.get("/api/legal/documents/terms/pdf")).status, 404);
-  const version = rows[0];
+  const version = revisions[0];
   assert.equal(
     (
       await send(
@@ -204,7 +217,7 @@ test("Legal: all 43 detailed drafts stay private; publication and admin writes r
   );
 });
 test("Legal: direct publication needs no lawyer review, preserves immutable versions and activates current requirements", async () => {
-  const initial = (await pool.query("SELECT id FROM legal_document_versions WHERE status='draft' LIMIT 1")).rows[0];
+  const initial = (await pool.query("SELECT id FROM legal_document_versions WHERE status='draft' AND version='1.0' LIMIT 1")).rows[0];
   const direct = await send(admin,"post","admin/legal/versions/"+initial.id+"/publish",{});
   assert.equal(direct.status,200,JSON.stringify(direct.body));
   const saved = (await pool.query("SELECT reviewed_at,effective_at,body_html FROM legal_document_versions WHERE id=$1",[initial.id])).rows[0];
@@ -240,7 +253,7 @@ test("Legal: direct publication needs no lawyer review, preserves immutable vers
   await pool.query(
     "UPDATE legal_document_versions SET effective_at=now(),change_summary='TEST initial review fixture' WHERE status='draft'",
   );
-  for (const v of (await pool.query("SELECT id FROM legal_document_versions WHERE status='draft'"))
+  for (const v of (await pool.query(`SELECT v.id FROM legal_document_versions v WHERE v.status='draft' AND (v.version='1.0' OR NOT EXISTS (SELECT 1 FROM legal_document_versions initial WHERE initial.document_id=v.document_id AND initial.version='1.0'))`))
     .rows) {
     const published = await send(
       admin,
@@ -262,7 +275,8 @@ test("Legal: direct publication needs no lawyer review, preserves immutable vers
       .status,
     200,
   );
-  assert.equal((await buyer.get("/api/legal/documents")).body.items.length, 43);
+  assert.equal((await buyer.get("/api/legal/documents")).body.items.length, 46);
+  assert.ok((await buyer.get("/api/legal/company")).body.documentSlugs.includes("terms"));
   const pub = (await buyer.get("/api/legal/documents/terms")).body.document;
   assert.ok(!Object.hasOwn(pub, "review_reference"));
   assert.ok(!Object.hasOwn(pub, "published_by"));

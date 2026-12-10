@@ -14,7 +14,11 @@ process.env.NODE_ENV = "test";
 process.env.SMTP_HOST = "mail.spacemail.com";
 process.env.SMTP_FROM = "streamer@test.example";
 const { pool } = await import("../src/db.js");
-assert.ok(new URL(pool.options.connectionString).href===new URL(process.env.TEST_DATABASE_URL).href,"Test pool must use the isolated test URL before any query");
+assert.ok(
+  new URL(pool.options.connectionString).href ===
+    new URL(process.env.TEST_DATABASE_URL).href,
+  "Test pool must use the isolated test URL before any query",
+);
 const { migrate } = await import("../scripts/migrate.js");
 const { seed } = await import("../scripts/seed.js");
 const { createApp } = await import("../src/app.js");
@@ -132,8 +136,10 @@ test("Streamers: panel, transparent widget page, explicit CORS and guarded manag
   );
   const old = config.streamerOrigin;
   config.streamerOrigin = "https://streamer.buykon.com";
-  const contractsPage = await anonymous.get('/contracts').set('Host','streamer.buykon.com');
-  assert.equal(contractsPage.status,200);
+  const contractsPage = await anonymous
+    .get("/contracts")
+    .set("Host", "streamer.buykon.com");
+  assert.equal(contractsPage.status, 200);
   assert.ok(contractsPage.text.includes('id="app"'));
   for (const path of [
     "/login",
@@ -490,6 +496,23 @@ test("Streamers: real product prices, expired campaigns, hidden categories, no s
   );
 });
 test("Streamers: admin central content, permission boundaries, approved partnership only", async () => {
+  assert.equal(
+    (await streamerAgent.get("/api/admin/streamer-widgets")).status,
+    401,
+  );
+  const studio = await adminAgent.get("/api/admin/streamer-widgets");
+  assert.equal(studio.status, 200);
+  assert.equal(studio.body.types.length, 8);
+  assert.equal(
+    studio.body.types.find((t) => t.id === "sponsor").name,
+    "Digione Animated Sponsor",
+  );
+  assert.equal(studio.body.types.find((t) => t.id === "sponsor").width, 600);
+  assert.ok(Array.isArray(studio.body.catalog));
+  assert.ok(studio.body.catalog.every((p) => Number.isInteger(p.price)));
+  assert.ok(!JSON.stringify(studio.body.catalog).includes("costPrice"));
+  assert.ok(Array.isArray(studio.body.defaultTexts));
+  assert.equal(studio.body.site, config.origin);
   assert.equal((await streamerAgent.get("/api/admin/streamers")).status, 401);
   const list = await adminAgent.get("/api/admin/streamers");
   assert.equal(list.status, 200);

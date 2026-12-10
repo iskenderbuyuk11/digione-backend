@@ -329,7 +329,7 @@ export const modules = [
     ["legal-versions", "Sənəd versiyaları", "history"],
     ["legal-acceptances", "İstifadəçi razılıqları", "shield-check"],
     ["legal-cookies", "Cookie tənzimləmələri", "settings"],
-    ["legal-company", "Şirkət rekvizitləri", "building-2"],
+    ["legal-company", "Fərdi sahibkar rekvizitləri", "contact"],
     ["legal-audit", "Hüquqi audit tarixçəsi", "history"],
   ].map(([id, title, icon]) => definition(id, title, icon, "Hüquqi idarəetmə")),
   definition("dashboard", "İdarəetmə paneli", "layout-dashboard", "Əsas", {

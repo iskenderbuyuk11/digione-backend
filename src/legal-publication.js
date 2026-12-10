@@ -1,5 +1,6 @@
 import { fail } from './db.js';
 import { digest, legalAudit, legalLock, legalSettings } from './legal-core.js';
+import { config } from './config.js';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -14,9 +15,16 @@ export async function publishLegalVersion(c, id, actor, { reason = 'admin-public
   let body = v.body_html.replace(/<p><strong>İlkin hüquqi layihə[\s\S]*?<\/p><p>[\s\S]*?<\/p>/, '');
   // Publish only information supplied by the operator; never invent company details or a lawyer's review.
   if (!body.includes('id="company"')) {
-    const details = [['Operator', company.legalName], ['Hüquqi status', company.status], ['VÖEN', company.taxId], ['Ünvan', company.address], ['E-poçt', company.email], ['Telefon', company.phone], ['Məlumat hüquqları üzrə əlaqə', company.rightsEmail]]
+    const details = [
+      [company.status === 'Fərdi sahibkar' ? 'Fərdi sahibkar' : 'Operator', company.legalName],
+      ['Ata adı', company.patronymic], ['Hüquqi status', company.status],
+      ['VÖEN', company.taxId], ['Ünvan', company.address], ['E-poçt', company.email],
+      ['Telefon', company.phone], ['Faks', company.fax], ['Qeydiyyat məlumatı', company.registrationInfo],
+      ['Lisenziya və icazə', company.licenseInfo], ['Məlumat hüquqları üzrə əlaqə', company.rightsEmail],
+      ['İnternet ünvanı', company.legalName && config.origin],
+    ]
       .filter(([,value]) => typeof value === 'string' && value.trim());
-    if (details.length) body += `<h2 id="company">Operator və əlaqə</h2><p>${details.map(([label,value]) => `${label}: ${escape(value)}`).join('<br>')}</p>`;
+    if (details.length) body += `<h2 id="company">Satıcı və əlaqə məlumatları</h2><p>${details.map(([label,value]) => `${label}: ${escape(value)}`).join('<br>')}</p>`;
   }
   const noticeDays = hadPublishedVersion && Number.isInteger(company.noticeDays) ? Math.max(0,company.noticeDays) : 0;
   const earliest = Date.now() + noticeDays * 86400000;

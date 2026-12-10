@@ -1,5 +1,9 @@
 import { productSlug } from "./catalog-core.js";
-import { catalogCollection, catalogLock, syncCatalogUrls } from './catalog-urls.js';
+import {
+  catalogCollection,
+  catalogLock,
+  syncCatalogUrls,
+} from "./catalog-urls.js";
 import { operationStatus } from "./operations.js";
 import { toCsv } from "./csv.js";
 import { legalAdmin } from "./legal-admin.js";
@@ -39,7 +43,7 @@ import {
 } from "./commerce.js";
 import { changed } from "./events.js";
 import { isMp3 } from "./audio.js";
-import {developerAdmin} from './developer-access.js';
+import { developerAdmin } from "./developer-access.js";
 export const admin = Router();
 admin.use((req, res, next) =>
   req.admin
@@ -47,7 +51,7 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
-admin.use('/developer-access',developerAdmin);
+admin.use("/developer-access", developerAdmin);
 admin.use("/support-operators", supportManagement);
 admin.use("/wheel", wheelAdmin);
 admin.use("/legal", legalAdmin);
@@ -84,7 +88,8 @@ admin.get("/meta", async (req, res) =>
   }),
 );
 admin.get("/search", async (req, res) => {
-  const q = text(req.query.q);
+  const q = text(req.query.q).trim();
+  if (q.length < 2) return res.json({ items: [] });
   const collections = modules
     .filter((m) => m.fields.length && can(req.admin, m.id))
     .map((m) => entityCollection(m.id));
@@ -99,7 +104,36 @@ admin.get("/search", async (req, res) => {
       ],
     )
   ).rows;
-  res.json({ items: rows });
+  const items = rows;
+  if (can(req.admin, "orders")) {
+    const orders = await pool.query(
+      "SELECT o.id,o.number,c.name FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE ('DGN-'||o.number::text) ILIKE $1 OR o.id::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY o.created_at DESC LIMIT 6",
+      ["%" + q + "%"],
+    );
+    items.push(
+      ...orders.rows.map((o) => ({
+        collection: "orders",
+        id: o.id,
+        title: "DGN-" + o.number,
+        description: o.name || "Sifariş",
+      })),
+    );
+  }
+  if (can(req.admin, "customers")) {
+    const customers = await pool.query(
+      "SELECT id,name,email FROM customers WHERE name ILIKE $1 OR email ILIKE $1 ORDER BY created_at DESC LIMIT 6",
+      ["%" + q + "%"],
+    );
+    items.push(
+      ...customers.rows.map((c) => ({
+        collection: "customers",
+        id: c.id,
+        title: c.name,
+        description: c.email,
+      })),
+    );
+  }
+  res.json({ items });
 });
 admin.get("/dashboard", requirePermission("dashboard"), async (req, res) =>
   res.json(await statistics(req)),
@@ -1333,14 +1367,14 @@ admin.post("/:collection", async (req, res) => {
     data.purchaseVerification = { verified: false };
   }
   await transaction(async (client) => {
-    if(catalogCollection(collection))await catalogLock(client);
+    if (catalogCollection(collection)) await catalogLock(client);
     await entityChecks(client, collection, id, data);
     await client.query(
       "INSERT INTO entities(collection,id,data,position) VALUES($1,$2,$3,$4)",
       [entityCollection(collection), id, data, data.order || 0],
     );
     await audit(client, req.admin, "created", collection, id);
-    if(catalogCollection(collection))await syncCatalogUrls(client);
+    if (catalogCollection(collection)) await syncCatalogUrls(client);
   });
   changed();
   res.status(201).json({ id });
@@ -1360,7 +1394,7 @@ admin.put("/:collection/:id", async (req, res) => {
   )
     fail(403, "Redaktə səlahiyyəti yoxdur.");
   await transaction(async (client) => {
-    if(catalogCollection(collection))await catalogLock(client);
+    if (catalogCollection(collection)) await catalogLock(client);
     if (["header", "settings"].includes(collection))
       await client.query("SELECT pg_advisory_xact_lock(891076)");
     const row = await entityRow(client, collection, req.params.id, true);
@@ -1436,7 +1470,7 @@ admin.put("/:collection/:id", async (req, res) => {
         (k) => !["bodyHtml"].includes(k),
       ),
     });
-    if(catalogCollection(collection))await syncCatalogUrls(client);
+    if (catalogCollection(collection)) await syncCatalogUrls(client);
   });
   changed(collection);
   res.json({ ok: true });
@@ -1451,7 +1485,7 @@ admin.post("/:collection/:id/duplicate", async (req, res) => {
     fail(403, "Surət çıxarmaq səlahiyyəti yoxdur.");
   const id = crypto.randomUUID();
   await transaction(async (client) => {
-    if(catalogCollection(collection))await catalogLock(client);
+    if (catalogCollection(collection)) await catalogLock(client);
     const row = await entityRow(client, collection, req.params.id, true);
     const data = {
       ...row.data,
@@ -1461,13 +1495,16 @@ admin.post("/:collection/:id/duplicate", async (req, res) => {
       title: row.data.title ? row.data.title + " — surət" : undefined,
     };
     if (collection === "coupons") data.code += "-COPY-" + id.slice(0, 5);
-    if(catalogCollection(collection)){delete data.slug;delete data.catalogPath;}
+    if (catalogCollection(collection)) {
+      delete data.slug;
+      delete data.catalogPath;
+    }
     await client.query(
       "INSERT INTO entities(collection,id,data,position) VALUES($1,$2,$3,$4)",
       [entityCollection(collection), id, data, row.position + 1],
     );
     await audit(client, req.admin, "duplicated", collection, id);
-    if(catalogCollection(collection))await syncCatalogUrls(client);
+    if (catalogCollection(collection)) await syncCatalogUrls(client);
   });
   changed();
   res.status(201).json({ id });

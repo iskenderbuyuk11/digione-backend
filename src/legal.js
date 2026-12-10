@@ -140,14 +140,24 @@ legal.post("/accept", async (req, res) => {
   res.json({ ok: true });
 });
 legal.get("/company", async (req, res) => {
-  const { data, enforcement_enabled, cookie_version } = await legalSettings();
-  const { legalName, status, taxId, address, email, phone, confirmed } = data;
+  const [{ data, enforcement_enabled, cookie_version }, published] = await Promise.all([
+    legalSettings(),
+    pool.query(`SELECT d.slug FROM legal_documents d WHERE EXISTS (
+      SELECT 1 FROM legal_document_versions v
+      WHERE v.document_id=d.id AND v.status='published' AND v.effective_at<=now()
+    )`),
+  ]);
+  const {
+    legalName, patronymic, status, taxId, address, email, phone, fax,
+    registrationInfo, licenseInfo, publicDetailsConfirmed, confirmed,
+  } = data;
   res.json({
-    company: confirmed
-      ? { legalName, status, taxId, address, email, phone }
+    company: (publicDetailsConfirmed ?? confirmed) === true
+      ? { legalName, patronymic, status, taxId, address, email, phone, fax, registrationInfo, licenseInfo }
       : null,
     enforcementEnabled: enforcement_enabled,
     cookieVersion: cookie_version,
+    documentSlugs: published.rows.map(({ slug }) => slug),
   });
 });
 legal.get("/cookies", async (req, res) => {
