@@ -50,12 +50,12 @@ export const trustedOrigins = () =>
     new URL(config.supportOrigin).origin,
     new URL(config.streamerOrigin).origin,
   ]);
-export const uploadUrl = (value) =>
-  typeof value === "string" &&
-  value.startsWith("/uploads/") &&
-  config.apiOrigin !== config.origin
-    ? new URL(value, config.apiOrigin).href
-    : value;
+export function uploadUrl(value) {
+  if (typeof value !== "string") return value;
+  const upload = value.replace(/^https?:\/\/(?:api\.|www\.)?buykon\.com(?=\/uploads\/)/i, "");
+  if (!upload.startsWith("/uploads/")) return value;
+  return config.apiOrigin === config.origin ? upload : new URL(upload, config.apiOrigin).href;
+}
 export function checkConfig() {
   for (const value of [
     config.origin,

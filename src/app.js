@@ -243,7 +243,7 @@ export function createApp() {
       }
     }
     let html = (await fs.readFile(target, "utf8")).replaceAll(
-      "https://api.buykon.com/api/storefront-data.js",
+      /https:\/\/api\.(?:digione\.az|buykon\.com)\/api\/storefront-data\.js/g,
       new URL("/api/storefront-data.js", config.apiOrigin).href,
     );
     if (product) {
@@ -318,6 +318,17 @@ export function createApp() {
   app.get(/^\/legal(?:\/[a-z0-9-]+)?\/?$/, (req, res) =>
     sendPage(res, "pages/legal.html"),
   );
+  app.get(["/melumat", "/melumat.html"], (req, res, next) => {
+    const topic = req.query.topic;
+    if (topic !== "terms" && topic !== "privacy") return next();
+    return res.redirect(301, "/melumat/topic=" + topic);
+  });
+  app.get(/^\/melumat\/topic=(terms|privacy)\/?$/, (req, res) => {
+    const topic = req.params[0];
+    const canonical = "/melumat/topic=" + topic;
+    if (req.path !== canonical) return res.redirect(301, canonical);
+    return sendPage(res, `pages/legal-${topic}.html`);
+  });
   app.get("/streamer-connect", (req, res) =>
     sendPage(res, "streamer/connect.html"),
   );

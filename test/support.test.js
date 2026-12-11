@@ -187,7 +187,7 @@ test("Support has a separate authenticated session, role checks, password login 
   assert.equal((await get(a, "support/overview")).status, 200);
   assert.equal((await get(a, "auth/admin/session")).body.admin, null);
   const old = config.supportOrigin;
-  config.supportOrigin = "https://supportadmin.buykon.com";
+  config.supportOrigin = "https://supportadmin.digione.az";
   try {
     r = await a
       .options("/api/support/session")

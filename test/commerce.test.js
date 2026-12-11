@@ -209,15 +209,16 @@ test("SSH password recovery revokes sessions and preserves MFA without reactivat
   }
 });
 
-test("Separate frontend and API origins preserve CORS, CSRF and upload URLs", async () => {
+test("The new domains preserve CORS, CSRF and legacy storefront links", async () => {
   const original = { origin: config.origin, apiOrigin: config.apiOrigin };
-  config.origin = "https://buykon.com";
-  config.apiOrigin = "https://api.buykon.com";
+  config.origin = "https://digione.az";
+  config.apiOrigin = "https://api.digione.az";
+  const footer = (await pool.query("SELECT id,data FROM entities WHERE collection='footer' AND deleted_at IS NULL LIMIT 1")).rows[0];
   try {
     const request = supertest(app);
     const preflight = await request
       .options("/api/auth/customer/login")
-      .set("Host", "api.buykon.com")
+      .set("Host", "api.digione.az")
       .set("Origin", config.origin)
       .set("Access-Control-Request-Method", "POST")
       .set("Access-Control-Request-Headers", "Content-Type, X-CSRF-Token");
@@ -229,13 +230,19 @@ test("Separate frontend and API origins preserve CORS, CSRF and upload URLs", as
     assert.equal(preflight.headers["access-control-allow-credentials"], "true");
     const untrusted = await request
       .options("/api/auth/customer/login")
-      .set("Host", "api.buykon.com")
+      .set("Host", "api.digione.az")
       .set("Origin", "https://untrusted.example");
     assert.equal(untrusted.status, 403);
     assert.equal(untrusted.headers["access-control-allow-origin"], undefined);
+    const legacyOrigin = await request
+      .options("/api/auth/customer/login")
+      .set("Host", "api.digione.az")
+      .set("Origin", "https://buykon.com");
+    assert.equal(legacyOrigin.status, 403);
+    assert.equal(legacyOrigin.headers["access-control-allow-origin"], undefined);
     const token = await request
       .get("/api/auth/csrf")
-      .set("Host", "api.buykon.com")
+      .set("Host", "api.digione.az")
       .set("Origin", config.origin);
     assert.equal(token.status, 200);
     const cookie = token.headers["set-cookie"]
@@ -243,7 +250,7 @@ test("Separate frontend and API origins preserve CORS, CSRF and upload URLs", as
       .join("; ");
     const login = await request
       .post("/api/deployment-csrf-check")
-      .set("Host", "api.buykon.com")
+      .set("Host", "api.digione.az")
       .set("Origin", config.origin)
       .set("Cookie", cookie)
       .set("X-CSRF-Token", token.body.csrf)
@@ -251,7 +258,7 @@ test("Separate frontend and API origins preserve CORS, CSRF and upload URLs", as
     assert.equal(login.status, 404);
     const rejected = await request
       .post("/api/deployment-csrf-check")
-      .set("Host", "api.buykon.com")
+      .set("Host", "api.digione.az")
       .set("Origin", "https://untrusted.example")
       .set("Cookie", cookie)
       .set("X-CSRF-Token", token.body.csrf)
@@ -259,17 +266,33 @@ test("Separate frontend and API origins preserve CORS, CSRF and upload URLs", as
     assert.equal(rejected.status, 403);
     assert.equal(rejected.headers["access-control-allow-origin"], undefined);
     assert.equal(
-      (await request.get("/").set("Host", "api.buykon.com")).body.service,
+      (await request.get("/").set("Host", "api.digione.az")).body.service,
       "Digione API",
     );
     const { uploadUrl } = await import("../src/config.js");
     assert.equal(
       uploadUrl("/uploads/example.webp"),
-      "https://api.buykon.com/uploads/example.webp",
+      "https://api.digione.az/uploads/example.webp",
+    );
+    assert.equal(
+      uploadUrl("https://api.buykon.com/uploads/example.webp?v=2"),
+      "https://api.digione.az/uploads/example.webp?v=2",
     );
     assert.equal(uploadUrl("/assets/example.webp"), "/assets/example.webp");
+    const columns = [{ id: "migration", links: [
+      { href: "https://www.buykon.com/melumat/topic=privacy#huquqlar" },
+      { href: "https://external.example/privacy" },
+    ] }];
+    await pool.query("UPDATE entities SET data=data || $2::jsonb WHERE collection='footer' AND id=$1", [footer.id, JSON.stringify({ columns })]);
+    const publicData = await request.get("/api/public").set("Host", "api.digione.az");
+    assert.equal(publicData.status, 200);
+    assert.deepEqual(publicData.body.community.footer.columns[0].links.map((link) => link.href), [
+      "https://digione.az/melumat/topic=privacy#huquqlar",
+      "https://external.example/privacy",
+    ]);
   } finally {
     Object.assign(config, original);
+    await pool.query("UPDATE entities SET data=$2::jsonb WHERE collection='footer' AND id=$1", [footer.id, JSON.stringify(footer.data)]);
   }
 });
 test("Admin routes, CSRF, no default password and no private static files", async () => {

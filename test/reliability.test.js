@@ -13,7 +13,7 @@ test('Nested cPanel pages resolve assets from the site root without SSR base inj
   const html=await fs.readFile(new URL(`../../frontend/pages/${name}.html`,import.meta.url),'utf8');
   const assets=[...html.matchAll(/\b(?:src|href)="([^\"]*assets\/[^\"]+)"/g)].map(m=>m[1]).filter(v=>!v.startsWith('https:'));
   assert.ok(assets.length>20,`${name}: inspect real stylesheet, script and icon paths`);
-  for(const value of assets){const resolved=new URL(value,'https://buykon.com'+route+'/');assert.ok(resolved.pathname.startsWith('/assets/'),`${name}: ${value} incorrectly resolves to ${resolved.pathname}`);}
+  for(const value of assets){const resolved=new URL(value,'https://digione.az'+route+'/');assert.ok(resolved.pathname.startsWith('/assets/'),`${name}: ${value} incorrectly resolves to ${resolved.pathname}`);}
  }
 });
 
@@ -65,7 +65,7 @@ test('Every storefront header initializes locally before the remote data script'
  const files=['index.html','pages/customer.html','pages/endirimler.html','pages/kateqoriya.html','pages/melumat.html','pages/populyar.html','pages/xeberler.html'];
  for(const file of files){
   const html=await fs.readFile(new URL('../../frontend/'+file,import.meta.url),'utf8');
-  const remote=/<script\b[^>]*src="https:\/\/api\.buykon\.com\/api\/storefront-data\.js"/.exec(html)?.index ?? -1;
+  const remote=/<script\b[^>]*src="https:\/\/api\.digione\.az\/api\/storefront-data\.js"/.exec(html)?.index ?? -1;
   assert.ok(remote>=0,`${file}: storefront data script exists`);
   for(const name of ['store-api','header','navigation','mobile-navigation','branding']){
    const script=new RegExp(`<script\\b(?=[^>]*src="/?assets/js/${name}\\.js[^" ]*")(?=[^>]*\\bdefer\\b)[^>]*>`).exec(html);

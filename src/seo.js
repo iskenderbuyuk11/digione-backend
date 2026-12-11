@@ -58,6 +58,14 @@ const pages = {
     "Məlumat mərkəzi",
     "Digione haqqında məlumat, əlaqə və alış-veriş qaydaları.",
   ],
+  "/melumat/topic=terms": [
+    "İstifadə şərtləri",
+    "DIGIONE hesabından istifadə, rəqəmsal məhsul sifarişləri, ödəniş və alıcının hüquqları.",
+  ],
+  "/melumat/topic=privacy": [
+    "Məxfilik siyasəti",
+    "DIGIONE-də fərdi məlumatların hansı məqsədlərlə işlənildiyi və hüquqlarınızı necə həyata keçirə biləcəyiniz.",
+  ],
   "/legal": [
     "Hüquqi sənədlər",
     "Qüvvədə olan müqavilələr, məxfilik və geri ödəniş qaydaları.",
@@ -367,6 +375,8 @@ export function sitemap(data) {
     "/kateqoriya",
     "/xeberler",
     "/melumat",
+    "/melumat/topic=terms",
+    "/melumat/topic=privacy",
     "/legal",
     ...data.products
       .filter((p) => !p.isSample)

@@ -151,7 +151,7 @@ streamer.post("/register", authLimit, async (req, res) => {
     if (!customer)
       fail(
         401,
-        "Əvvəlcə buykon.com hesabınıza daxil olub “Yayımçı paneli” keçidini açın.",
+        "Əvvəlcə mağaza hesabınıza daxil olub “Yayımçı paneli” keçidini açın.",
       );
     await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE", [
       customer.id,
@@ -446,7 +446,7 @@ streamer.get("/public/:token/events", readLimit, async (req, res) => {
 });
 streamer.get("/qr", readLimit, async (req, res) => {
   res.type("svg").send(
-    await QRCode.toString("https://buykon.com", {
+    await QRCode.toString(config.origin, {
       type: "svg",
       margin: 4,
       errorCorrectionLevel: "M",

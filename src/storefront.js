@@ -313,17 +313,30 @@ async function buildPublicData() {
     ),
   };
   const aliases=new Map((await pool.query('SELECT path,collection,entity_id FROM catalog_urls')).rows.map(r=>[r.path,r]));
-  function canonicalLinks(value,key=''){
-    if(Array.isArray(value))return value.map(v=>canonicalLinks(v));
-    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,canonicalLinks(v,k)]));
-    if(typeof value==='string'&&['href','url','link'].includes(key)){
-      try{const u=new URL(value,config.origin);if(u.origin!==new URL(config.origin).origin)return value;
-        const c=categories.find(c=>c.id===(u.searchParams.get('sub')||u.searchParams.get('category')));
-        if(/^\/kateqoriya(?:\.html)?$/.test(u.pathname)&&c)return c.url+u.hash;
-        const a=aliases.get(u.pathname),item=a&&(a.collection==='products'?products:categories).find(v=>v.id===a.entity_id);
-        if(item)return item.url+u.hash;
-      }catch{}
-    }return value;
+  const storefrontOrigin = new URL(config.origin).origin;
+  function canonicalLinks(value, key = "") {
+    if (Array.isArray(value)) return value.map((item) => canonicalLinks(item, key));
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, canonicalLinks(item, name)]));
+    if (typeof value !== "string" || !["href", "url", "link"].includes(key)) return value;
+
+    let link;
+    try {
+      link = new URL(value, storefrontOrigin);
+    } catch {
+      return value;
+    }
+    const legacy = ["http:", "https:"].includes(link.protocol) &&
+      !link.username && !link.password && ["buykon.com", "www.buykon.com"].includes(link.hostname);
+    if (link.origin !== storefrontOrigin && !legacy) return value;
+
+    const categoryId = link.searchParams.get("sub") || link.searchParams.get("category");
+    const category = categories.find((item) => item.id === categoryId);
+    if (/^\/kateqoriya(?:\.html)?$/.test(link.pathname) && category) return category.url + link.hash;
+    const alias = aliases.get(link.pathname);
+    const item = alias && (alias.collection === "products" ? products : categories).find((entry) => entry.id === alias.entity_id);
+    if (item) return item.url + link.hash;
+    return legacy ? storefrontOrigin + link.pathname + link.search + link.hash : value;
   }
   return canonicalLinks(publicUrls({
     products,

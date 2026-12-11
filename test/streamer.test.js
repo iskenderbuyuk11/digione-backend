@@ -135,10 +135,10 @@ test("Streamers: panel, transparent widget page, explicit CORS and guarded manag
     403,
   );
   const old = config.streamerOrigin;
-  config.streamerOrigin = "https://streamer.buykon.com";
+  config.streamerOrigin = "https://streamer.digione.az";
   const contractsPage = await anonymous
     .get("/contracts")
-    .set("Host", "streamer.buykon.com");
+    .set("Host", "streamer.digione.az");
   assert.equal(contractsPage.status, 200);
   assert.ok(contractsPage.text.includes('id="app"'));
   for (const path of [
@@ -149,7 +149,7 @@ test("Streamers: panel, transparent widget page, explicit CORS and guarded manag
     "/widgets/banner/new",
     "/widget/" + "b".repeat(64),
   ]) {
-    const page = await anonymous.get(path).set("Host", "streamer.buykon.com");
+    const page = await anonymous.get(path).set("Host", "streamer.digione.az");
     assert.equal(page.status, 200, path);
     assert.ok(
       page.text.includes(

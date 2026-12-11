@@ -38,7 +38,7 @@ export const widgetTypes = [
   {
     id: "qr",
     name: "QR Code Advertisement",
-    description: "Bir skanla buykon.com-a keçid.",
+    description: "Bir skanla DIGIONE mağazasına keçid.",
     width: 300,
     height: 300,
   },
@@ -71,7 +71,7 @@ export const defaultTexts = [
   "PlayStation məhsulları",
   "Süni intellekt xidmətləri",
   "Xüsusi endirimləri kəşf et",
-  "buykon.com",
+  "digione.az",
 ];
 export const widgetConfig = z
   .object({
@@ -225,7 +225,7 @@ export async function streamerMail(
     message + "\n" + target,
     {
       privateBody,
-      html: `<!doctype html><html lang="az"><body style="margin:0;background:#f5f5f2;font-family:Arial,sans-serif;color:#191919"><table role="presentation" style="width:100%;padding:40px 16px"><tr><td align="center"><table role="presentation" style="max-width:560px;width:100%;padding:40px;background:white;border-radius:24px;border:1px solid #e8e8e3"><tr><td><p style="font-size:26px;font-weight:bold">digione <span style="font-size:11px;letter-spacing:3px;color:#927100">STREAMER</span></p><h1 style="font-size:28px">${esc(title)}</h1><p style="line-height:1.8;color:#666">${esc(message)}</p><a href="${esc(target)}" style="display:inline-block;padding:16px 24px;background:#f6cf32;color:#151515;border-radius:12px;text-decoration:none;font-weight:bold">${privateBody ? "Davam et" : "Panelə keç"}</a><p style="margin-top:36px;font-size:12px;color:#888">buykon.com · Digione Streamer<br>Bu əməliyyatı siz etməmisinizsə, dəstəyə müraciət edin.</p></td></tr></table></td></tr></table></body></html>`,
+      html: `<!doctype html><html lang="az"><body style="margin:0;background:#f5f5f2;font-family:Arial,sans-serif;color:#191919"><table role="presentation" style="width:100%;padding:40px 16px"><tr><td align="center"><table role="presentation" style="max-width:560px;width:100%;padding:40px;background:white;border-radius:24px;border:1px solid #e8e8e3"><tr><td><p style="font-size:26px;font-weight:bold">digione <span style="font-size:11px;letter-spacing:3px;color:#927100">STREAMER</span></p><h1 style="font-size:28px">${esc(title)}</h1><p style="line-height:1.8;color:#666">${esc(message)}</p><a href="${esc(target)}" style="display:inline-block;padding:16px 24px;background:#f6cf32;color:#151515;border-radius:12px;text-decoration:none;font-weight:bold">${privateBody ? "Davam et" : "Panelə keç"}</a><p style="margin-top:36px;font-size:12px;color:#888">${esc(new URL(config.origin).hostname)} · Digione Streamer<br>Bu əməliyyatı siz etməmisinizsə, dəstəyə müraciət edin.</p></td></tr></table></td></tr></table></body></html>`,
     },
   );
 }
@@ -287,8 +287,9 @@ async function loadCatalog() {
       const price = await discountPrice({ ...r.data, id: r.id }),
         oldPrice = cents(r.data.oldPrice || r.data.price);
       const raw = r.data.image || "";
-      const image = raw.startsWith("/uploads/")
-        ? uploadUrl(raw)
+      const upload = uploadUrl(raw);
+      const image = raw.startsWith("/uploads/") || raw !== upload
+        ? upload
         : raw.startsWith("assets/")
           ? "/" + raw
           : /^(?:https:\/\/|\/assets\/)/.test(raw)
@@ -338,10 +339,12 @@ export async function publicWidget(token) {
   return {
     type: type.id,
     config: settings,
-    texts: content.texts.length ? content.texts : defaultTexts,
+    texts: (content.texts.length ? content.texts : defaultTexts).map((line) =>
+      line === "buykon.com" ? "digione.az" : line,
+    ),
     products,
     partnershipApproved: row.partnership_approved,
-    campaignImage: content.campaignImage,
+    campaignImage: uploadUrl(content.campaignImage),
     campaignTitle: content.campaignTitle,
     site: config.origin,
   };

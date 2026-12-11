@@ -3,7 +3,7 @@ import { Writable } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool, transaction, audit } from "../src/db.js";
-import { checkConfig } from "../src/config.js";
+import { checkConfig, config } from "../src/config.js";
 import { passwordHash, passwordValid } from "../src/security.js";
 
 async function account(db, email, lock = false) {
@@ -100,7 +100,7 @@ if (
     console.log(
       "Şifrə yeniləndi. Köhnə sessiyalar bağlandı. İki mərhələli təsdiq ayarları saxlanıldı.",
     );
-    console.log("Giriş: https://buykon.com/admin/login");
+    console.log(`Giriş: ${new URL("/admin/login", config.origin).href}`);
   } catch (error) {
     console.error(
       error.code

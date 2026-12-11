@@ -187,6 +187,20 @@ test("Legal: individual trader drafts stay private while approved seller details
   assert.equal((await buyer.get("/api/legal/documents")).body.items.length, 0);
   assert.equal((await buyer.get("/api/legal/documents/terms")).status, 404);
   assert.equal((await buyer.get("/api/legal/documents/terms/pdf")).status, 404);
+  for (const [topic, title] of [["terms", "İstifadə şərtləri"], ["privacy", "Məxfilik siyasəti"]]) {
+    const path = `/melumat/topic=${topic}`;
+    const page = await buyer.get(path);
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes(`<h1>${title}</h1>`));
+    assert.ok(page.text.includes(`rel="canonical" href="${new URL(path, config.origin).href}"`));
+    assert.ok(page.text.includes("Isgandar Pashayev"));
+    for (const legacy of ["/melumat.html", "/melumat"]) {
+      const redirect = await buyer.get(`${legacy}?topic=${topic}`);
+      assert.equal(redirect.status, 301);
+      assert.equal(redirect.headers.location, path);
+    }
+  }
+  assert.equal((await buyer.get("/melumat?topic=contact")).status, 200);
   const version = revisions[0];
   assert.equal(
     (
