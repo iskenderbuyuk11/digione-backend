@@ -322,14 +322,38 @@ export function renderSeo(
       .filter((p) => p.showOnHome !== false && (!ids || ids.has(p.id)))
       .slice(0, Math.min(60, Math.max(1, Number(selection?.count) || 12)));
     const cards = items
-      .map(
-        (p) =>
-          `<article class="dg-mini-product"><div class="dg-mini-product__media"><a href="${escapeHtml(p.url)}"><img class="dg-mini-product__image" src="${escapeHtml(imageUrl(p))}" alt="${escapeHtml(p.name)}" width="800" height="500" loading="lazy"></a></div><div class="dg-mini-product__body"><h3><a class="dg-mini-product__name" href="${escapeHtml(p.url)}">${escapeHtml(p.name)}</a></h3><p class="dg-stock-region">${p.isSample ? "Demo məhsul" : p.inStock ? "Stokda var" : "Stokda yoxdur"}</p><strong class="dg-mini-product__price">${Number(p.price).toFixed(2)} ₼</strong></div></article>`,
-      )
+      .map((p) => {
+        const href = escapeHtml(p.url);
+        const name = escapeHtml(p.name);
+        const artwork = p.image && imageUrl(p);
+        const inStock = p.inStock !== false;
+        const price = Number(p.price).toFixed(2).replace(".", ",");
+        const oldPrice = Number(p.oldPrice);
+        return `<article class="dg-product-card">
+          <div class="dg-product-card__media">
+            <a class="dg-product-card__art" href="${href}" aria-label="${name}">
+              ${artwork
+                ? `<img src="${escapeHtml(artwork)}" alt="${name}" width="800" height="500" loading="lazy" decoding="async">`
+                : '<svg class="dg-icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#package-check"></use></svg>'}
+            </a>
+            <span class="dg-product-card__stock" data-available="${inStock}">${inStock ? "Stokda var" : "Stokda yoxdur"}</span>
+          </div>
+          <div class="dg-product-card__body">
+            <h3><a href="${href}">${name}</a></h3>
+            <div class="dg-product-card__prices">
+              <strong>${price} ₼</strong>
+              ${oldPrice > Number(p.price) ? `<s>${oldPrice.toFixed(2).replace(".", ",")} ₼</s>` : ""}
+            </div>
+            <div class="dg-product-card__actions">
+              <a class="dg-product-card__detail" href="${href}">Məhsula bax</a>
+            </div>
+          </div>
+        </article>`;
+      })
       .join("");
     html = html.replace(
       /(<div\b[^>]*data-all-grid[^>]*>)[\s\S]*?<\/div>/,
-      "$1" + cards + "</div>",
+      (_, opening) => opening + cards + "</div>",
     );
   }
   title = (title.includes(brand) ? title : title + " · " + brand).slice(0, 110);
