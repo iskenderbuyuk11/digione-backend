@@ -1,5 +1,6 @@
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
+import { attributeReferral, inviteCode } from "./reward-program.js";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
@@ -58,6 +59,8 @@ export function googleNext(value) {
         "/profil",
         "/balance",
         "/bonuses",
+        "/rewards",
+        "/rewards/wheel",
         "/cart",
         "/checkout",
         "/support",
@@ -198,7 +201,7 @@ googleAuth.post("/start", startLimit, async (req, res) => {
     .update(verifier)
     .digest("base64url");
   await pool.query(
-    "INSERT INTO google_login_states(state_hash,browser_hash,verifier_encrypted,nonce_hash,next_path,terms_accepted,legal_proof,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes')",
+    "INSERT INTO google_login_states(state_hash,browser_hash,verifier_encrypted,nonce_hash,next_path,terms_accepted,legal_proof,expires_at,reward_invite) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes',$8)",
     [
       hash(state),
       hash(browser),
@@ -207,6 +210,7 @@ googleAuth.post("/start", startLimit, async (req, res) => {
       googleNext(req.body.next),
       req.body.terms === true,
       JSON.stringify(req.body.legal || {}),
+      inviteCode(req.body.referral),
     ],
   );
   res.cookie(stateCookie(), browser, { ...cookieOptions(), maxAge: 600000 });
@@ -345,6 +349,7 @@ googleAuth.get("/callback", async (req, res) => {
           ],
         );
       await createSession(db, res, "customer", customer.id);
+      await attributeReferral(db, customer.id, flow.reward_invite, true);
       await audit(
         db,
         customer,

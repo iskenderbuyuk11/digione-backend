@@ -1,4 +1,5 @@
 import { favorites } from "./favorites.js";
+import { bonusTermsFor } from "./bonus-terms.js";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
@@ -29,6 +30,8 @@ const pageArgs = (req) => ({
 });
 customerDashboard.get("/bonuses", async (req, res) => {
   res.set("Cache-Control", "no-store");
+  const terms = await bonusTermsFor(req.customer.id);
+  if (!terms.acceptedAt) return res.json({ terms });
   const { page, limit } = pageArgs(req),
     type = String(req.query.type || "all");
   if (!["all", "earned", "spent"].includes(type))
@@ -49,6 +52,7 @@ customerDashboard.get("/bonuses", async (req, res) => {
     getConfig("bonus"),
   ]);
   res.json({
+    terms,
     balance: Number(totals.rows[0].balance),
     creditedPoints: Number(totals.rows[0].credited),
     debitedPoints: Number(totals.rows[0].debited),

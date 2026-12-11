@@ -1513,6 +1513,12 @@ test("Dedicated bonuses route uses the customer session, own ledger and real adm
   assert.equal(guest.headers.location, "/login?next=%2Fbonuses");
   assert.equal((await anonymous.get("/api/customer/bonuses")).status, 401);
   assert.equal((await customer.get("/bonuses")).status, 200);
+  const firstVisit = await customer.get("/api/customer/bonuses");
+  assert.equal(firstVisit.body.terms.acceptedAt, null);
+  assert.equal(firstVisit.body.balance, undefined);
+  assert.equal((await send(customer, "post", "rewards/terms", {
+    version: firstVisit.body.terms.version, accepted: true,
+  })).status, 200);
   const html = await customer.get("/");
   assert.match(
     html.text,

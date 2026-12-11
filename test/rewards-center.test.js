@@ -16,6 +16,7 @@ const { pool } = await import("../src/db.js"),
   { hash } = await import("../src/security.js"),
   { createApp } = await import("../src/app.js"),
   { config } = await import("../src/config.js"),
+  { processRewardQueue } = await import("../src/reward-program.js"),
   { getWheelSettings } = await import("../src/wheel-settings.js");
 const app = createApp();
 let customer, other, admin, buyer, owner;
@@ -65,7 +66,7 @@ before(async () => {
   owner = await agent("admin", admin);
 });
 after(async () => pool.end());
-test("Rewards: public pages open, all four systems are coming soon and anonymous balances are not invented", async () => {
+test("Rewards: three programs open, wheel remains in preparation and guests have no balance", async () => {
   for (const url of ["/rewards", "/rewards/wheel"]) {
     const r = await supertest(app).get(url);
     assert.equal(r.status, 200);
@@ -74,7 +75,9 @@ test("Rewards: public pages open, all four systems are coming soon and anonymous
   }
   const r = (await supertest(app).get("/api/rewards")).body;
   assert.equal(r.systems.length, 4);
-  assert.ok(r.systems.every((s) => !s.enabled && s.status === "coming_soon"));
+  assert.ok(r.systems.slice(0, 3).every((s) => s.enabled && s.status === "active"));
+  assert.deepEqual(r.systems.slice(3).map((s) => [s.id, s.enabled, s.status]),
+    [["wheel", false, "coming_soon"]]);
   assert.equal(r.bonusBalancePoints, null);
   assert.equal(r.rewardCount, null);
   assert.equal((await supertest(app).get("/api/rewards/history")).status, 401);
@@ -225,8 +228,79 @@ test("Rewards: history is private, paginated and preserves historical snapshots"
   assert.equal((await buyer.get("/api/rewards/history?page=-1")).status, 422);
   r = await buyer.get("/api/rewards");
   assert.equal(r.body.rewardCount, 23);
-  assert.equal(r.body.bonusBalancePoints, 0);
+  assert.equal(r.body.bonusBalancePoints, null);
   assert.equal(r.body.wheel.canSpin, false);
+});
+test("Rewards: per-account terms persist and concurrent daily claims issue a single credit", async () => {
+  const first = await buyer.get("/api/rewards/program");
+  assert.equal(first.status, 200);
+  assert.equal(first.body.program, null);
+  assert.equal((await send(buyer, "rewards/claim", { id: "sign-in" })).status, 403);
+  assert.equal((await send(buyer, "rewards/terms", { accepted: true, version: "stale" })).status, 422);
+  const acceptance = { accepted: true, version: first.body.terms.version };
+  const accepted = await send(buyer, "rewards/terms", acceptance);
+  assert.ok(accepted.body.acceptedAt);
+  assert.equal((await send(buyer, "rewards/terms", acceptance)).body.acceptedAt, accepted.body.acceptedAt);
+  const nextSession = await agent("customer", customer);
+  const dashboard = await nextSession.get("/api/rewards/program");
+  assert.equal(dashboard.status, 200, JSON.stringify(dashboard.body));
+  assert.equal(dashboard.body.program.daily.length, 5);
+  assert.equal(dashboard.body.program.achievements.length, 10);
+  assert.equal(dashboard.body.program.daily.find((r) => r.id === "sign-in").progress, 1);
+  assert.equal((await send(buyer, "rewards/claim", { id: "sign-in", day: "2000-01-01" })).status, 409);
+  const claim = { id: "sign-in", day: dashboard.body.program.day };
+  const results = await Promise.all([send(buyer, "rewards/claim", claim), send(buyer, "rewards/claim", claim)]);
+  for (const response of results) assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(results.map((r) => r.body.points).sort(), [0, 5]);
+  const otherCustomer = await agent("customer", other);
+  assert.equal((await otherCustomer.get("/api/rewards/program")).body.program, null);
+});
+
+test("Rewards: distinct views and favorites, verified referral, review and refund reversal", async () => {
+  process.env.SMTP_HOST = "";
+  const invite = (await buyer.get("/api/rewards/program")).body.program.referrals.code;
+  await pool.query("INSERT INTO entities(collection,id,data) VALUES('products','reward-test-item',$1)", [{ name: "Test", active: true }]);
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await send(buyer, "rewards/views", { product: "reward-test-item" })).status, 204);
+    await pool.query("INSERT INTO customer_favorites(customer_id,product_id) VALUES($1,'reward-test-item') ON CONFLICT DO NOTHING", [customer]);
+  }
+  const d = (await buyer.get("/api/rewards/program")).body.program;
+  assert.equal(d.daily.find((r) => r.id === "view-items").progress, 1);
+  assert.equal(d.daily.find((r) => r.id === "like-items").progress, 1);
+  assert.equal((await send(buyer, "rewards/claim", { id: "all-daily", day: d.day })).status, 409);
+  const guest = await agent();
+  const signup = await send(guest, "auth/customer/register", {
+    name: "Referral Test", email: "invited-test@test.invalid", phone: "123456789", password: "referral-test-password",
+    referral: invite,
+  });
+  assert.equal(signup.status, 201, JSON.stringify(signup.body));
+  const invitee = (await pool.query("SELECT id FROM customers WHERE email='invited-test@test.invalid'")).rows[0].id;
+  const token = crypto.randomBytes(32).toString("hex");
+  await pool.query("UPDATE reward_referral_tokens SET digest=$2 WHERE invitee_id=$1", [invitee, hash(token)]);
+  assert.equal((await send(guest, "rewards/referrals/verify", { token })).status, 200);
+  assert.equal((await send(guest, "rewards/referrals/verify", { token })).status, 404);
+  await processRewardQueue();
+  assert.equal((await buyer.get("/api/rewards/program")).body.program.referrals.totals.points, 20);
+  const order = (await pool.query(`
+    INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key)
+    VALUES($1,1000,1000,'referral-reward-test') RETURNING id
+  `, [invitee])).rows[0].id;
+  await pool.query("UPDATE orders SET status='completed',payment_status='paid',completed_at=now(),paid_at=now() WHERE id=$1", [order]);
+  await pool.query("INSERT INTO entities(collection,id,data) VALUES('reviews','reward-test-review',$1)", [
+    { customerId: invitee, status: "pending", purchaseVerification: { source: "server", verified: true, orderId: order }, rating: 1 },
+  ]);
+  await pool.query("UPDATE entities SET data=data||'{\"status\":\"published\"}' WHERE collection='reviews' AND id='reward-test-review'");
+  await processRewardQueue();
+  assert.equal((await buyer.get("/api/rewards/program")).body.program.referrals.totals.points, 70);
+  await pool.query("UPDATE orders SET status='refunded',payment_status='refunded' WHERE id=$1", [order]);
+  await processRewardQueue();
+  await processRewardQueue();
+  const result = (await buyer.get("/api/rewards/program")).body.program;
+  assert.equal(result.referrals.totals.points, 20);
+  assert.equal(result.totals.balance, 25);
+  assert.equal((await buyer.get("/api/admin/rewards")).status, 401);
+  assert.equal((await owner.get("/api/admin/rewards")).status, 200);
+  assert.equal((await owner.get("/api/admin/rewards/progress/" + customer)).status, 200);
 });
 test("Rewards: admin history filters and CSV use the same private data and escape formulas", async () => {
   let r = await owner.get("/api/admin/wheel/history?q=" + customer);

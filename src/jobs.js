@@ -3,12 +3,14 @@ import { pool, transaction, notification } from "./db.js";
 import { fulfill, releaseOrder } from "./commerce.js";
 import { audit } from "./db.js";
 import { changed } from "./events.js";
+import { processRewardQueue } from "./reward-program.js";
 let running = false;
 export async function runJobs() {
   if (running) return;
   running = true;
   try {
     await runLegalNotifications();
+    await processRewardQueue();
     const expiredCampaigns = (
       await pool.query(
         "UPDATE entities SET data=jsonb_set(data,'{active}','false'::jsonb),version=version+1,updated_at=now() WHERE collection IN ('discounts','coupons','banners') AND deleted_at IS NULL AND data->>'active'='true' AND nullif(data->>'endsAt','')::timestamptz<=now() RETURNING collection,id",

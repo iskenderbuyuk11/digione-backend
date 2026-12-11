@@ -8,6 +8,7 @@ import { operationStatus } from "./operations.js";
 import { toCsv } from "./csv.js";
 import { legalAdmin } from "./legal-admin.js";
 import { wheelAdmin } from "./wheel-admin.js";
+import { rewardAdmin } from "./reward-admin.js";
 import { streamerAdmin } from "./streamer-admin.js";
 import { supportManagement } from "./support-management.js";
 import { Router } from "express";
@@ -54,6 +55,7 @@ admin.use(adminMfaGuard);
 admin.use("/developer-access", developerAdmin);
 admin.use("/support-operators", supportManagement);
 admin.use("/wheel", wheelAdmin);
+admin.use("/rewards", rewardAdmin);
 admin.use("/legal", legalAdmin);
 admin.use(streamerAdmin);
 const paging = (req) => ({

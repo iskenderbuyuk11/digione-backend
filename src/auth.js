@@ -1,4 +1,5 @@
 import { recordLegal, pendingLegal } from "./legal-core.js";
+import { attributeReferral, inviteCode, sendReferralConfirmation } from "./reward-program.js";
 import { passwordReset } from "./password-reset.js";
 import { Router } from "express";
 import crypto from "node:crypto";
@@ -380,6 +381,7 @@ auth.post("/customer/register", limit, async (req, res) => {
       .status(422)
       .json({ error: "Zəhmət olmasa, qeyd olunan sahələri yoxlayın.", fields });
   const encrypted = await passwordHash(req.body.password);
+  let referralToken;
   try {
     await transaction(async (client) => {
       const r = await client.query(
@@ -404,6 +406,7 @@ auth.post("/customer/register", limit, async (req, res) => {
           ],
         );
       await createSession(client, res, "customer", r.rows[0].id);
+      referralToken = await attributeReferral(client, r.rows[0].id, inviteCode(req.body.referral));
     });
   } catch (error) {
     if (error.code === "23505")
@@ -414,6 +417,9 @@ auth.post("/customer/register", limit, async (req, res) => {
     throw error;
   }
   res.status(201).json({ ok: true });
+  sendReferralConfirmation(parsed.data.email, referralToken).catch((error) =>
+    console.error("Referral confirmation:", error.code || "internal"),
+  );
 });
 auth.post("/customer/login", limit, async (req, res) => {
   const parsed = credentials.safeParse({

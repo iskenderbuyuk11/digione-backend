@@ -384,6 +384,9 @@ export const modules = [
   definition("bonus", "Bonus sistemi", "gift", "İstifadəçilər", {
     singleton: true,
   }),
+  definition("rewards", "Mükafatlar", "trophy", "İstifadəçilər", {
+    special: true,
+  }),
   definition("reviews", "Müştəri rəyləri", "star", "İstifadəçilər"),
   definition("streamers", "Yayımçılar", "users-round", "İstifadəçilər", {
     special: true,

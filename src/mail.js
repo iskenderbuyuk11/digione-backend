@@ -15,9 +15,9 @@ export async function sendMail(
       [
         to,
         subject,
-        privateBody
-          ? "Təhlükəsiz şifrə bərpa məktubu; link saxlanılmır."
-          : body,
+        typeof privateBody === "string"
+          ? privateBody
+          : privateBody ? "Təhlükəsiz şifrə bərpa məktubu; link saxlanılmır." : body,
         status,
       ],
     )
