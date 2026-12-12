@@ -356,6 +356,15 @@ export async function quoteOrder(customer, input) {
         String(settings.paymentInstructions || "").trim()
           ? [{ id: "manual", name: "Bank köçürməsi" }]
           : [],
+      pendingPaymentMethods: [
+        {
+          id: "giftcard",
+          name: "Giftcard.az",
+          status: "integration_pending",
+          message:
+            "Giftcard.az inteqrasiyası provayderin API məlumatları alındıqdan sonra aktivləşdiriləcək.",
+        },
+      ],
       quotedAt: new Date().toISOString(),
     };
   });
