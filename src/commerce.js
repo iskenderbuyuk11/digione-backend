@@ -334,7 +334,7 @@ async function prepareCart(customer, input, client, reserve = false) {
     bonusCap: Math.max(0, margin - reduction - spent),
   };
 }
-export async function quoteOrder(customer, input) {
+export async function quoteOrder(customer, input, { sandboxAvailable = false } = {}) {
   return transaction(async (client) => {
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
@@ -351,9 +351,10 @@ export async function quoteOrder(customer, input) {
       bonusSpent: q.spent,
       totalCents: q.total,
       currency: "AZN",
-      paymentMethods:
-        settings.manualPayments &&
-        String(settings.paymentInstructions || "").trim()
+      paymentMethods: sandboxAvailable
+        ? [{ id: "sandbox", name: "Test ödənişi · simulyasiya" }]
+        : settings.manualPayments &&
+            String(settings.paymentInstructions || "").trim()
           ? [{ id: "manual", name: "Bank köçürməsi" }]
           : [],
       pendingPaymentMethods: [
@@ -374,6 +375,8 @@ export async function createOrder(customer, input) {
   const settings = await getConfig("settings");
   if (settings.maintenance)
     fail(503, "Texniki xidmət zamanı yeni sifariş qəbul edilmir.");
+  if (input.paymentMethod === "sandbox")
+    fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
   if (
     (!settings.manualPayments ||
       !String(settings.paymentInstructions || "").trim()) &&
@@ -524,6 +527,128 @@ export async function createOrder(customer, input) {
     );
     return order;
   });
+}
+
+function sandboxPaymentReceipt(row) {
+  return {
+    id: row.id,
+    number: "TST-" + row.number,
+    customerId: row.customer_id,
+    items: row.items,
+    subtotalCents: row.subtotal_cents,
+    discountCents: row.discount_cents,
+    bonusSpent: row.bonus_spent,
+    totalCents: row.total_cents,
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.created_at,
+    test: true,
+  };
+}
+
+export async function createSandboxPayment(customer, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    fail(422, "Sınaq məlumatları yanlışdır.");
+  const settings = await getConfig("settings");
+  if (settings.maintenance !== true || settings.sandboxPaymentsActive !== true)
+    fail(403, "Sandbox ödənişi yalnız aktiv texniki rejimdə açıqdır.");
+  if (input.paymentMethod !== "sandbox")
+    fail(422, "Test ödəniş üsulunu seçin.");
+  if (Object.keys(input).some((key) => /card|cvv|cvc|pan|expiry/i.test(key)))
+    fail(422, "Sandbox sınağında kart məlumatı göndərilmir.");
+  if (
+    typeof input.idempotencyKey !== "string" ||
+    input.idempotencyKey.length < 16 ||
+    input.idempotencyKey.length > 100
+  )
+    fail(422, "Sınaq əməliyyatının açarı etibarlı deyil.");
+  validateCartInput(input);
+  const requestHash = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        items: input.items
+          .map((item) => ({ id: cartIdentity(item.id).key, quantity: item.quantity }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+        coupon: String(input.coupon || "").trim().toUpperCase(),
+        bonus: Number(input.bonus || 0),
+        playerId: input.gameAccount?.playerId || "",
+      }),
+    )
+    .digest("hex");
+  return transaction(async (client) => {
+    await validateLegal(
+      "checkout",
+      { type: "customer", id: customer.id },
+      input.legal,
+      client,
+    );
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+      `sandbox:${customer.id}:${input.idempotencyKey}`,
+    ]);
+    const previous = (
+      await client.query(
+        "SELECT * FROM sandbox_payments WHERE customer_id=$1 AND idempotency_key=$2",
+        [customer.id, input.idempotencyKey],
+      )
+    ).rows[0];
+    if (previous) {
+      if (previous.request_hash !== requestHash)
+        fail(409, "Bu sınaq açarı başqa səbət üçün istifadə olunub.");
+      return sandboxPaymentReceipt(previous);
+    }
+    const quote = await prepareCart(customer, input, client, true);
+    const items = quote.items.map((item) => ({
+      productId: item.id,
+      name: item.name,
+      variantName: item.variantName || "",
+      quantity: item.quantity,
+      unitCents: item.unit,
+    }));
+    const row = (
+      await client.query(
+        "INSERT INTO sandbox_payments(customer_id,idempotency_key,request_hash,items,subtotal_cents,discount_cents,bonus_spent,total_cents) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+        [
+          customer.id,
+          input.idempotencyKey,
+          requestHash,
+          JSON.stringify(items),
+          quote.subtotal,
+          quote.reduction,
+          quote.spent,
+          quote.total,
+        ],
+      )
+    ).rows[0];
+    await audit(client, null, "sandbox_payment_tested", "sandbox-payments", row.id, {
+      number: row.number,
+      totalCents: row.total_cents,
+      status: row.status,
+    });
+    await notification(client, {
+      title: "Test ödənişi tamamlandı",
+      message: `TST-${row.number} · Sınaq uğurludur. Real ödəniş və məhsul çatdırılması aparılmayıb.`,
+    });
+    return sandboxPaymentReceipt(row);
+  });
+}
+
+export async function sandboxPaymentDetails(id, customerId = null) {
+  if (
+    typeof id !== "string" ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
+      id,
+    )
+  )
+    fail(404, "Test ödənişi tapılmadı.");
+  const row = (
+    await pool.query(
+      `SELECT * FROM sandbox_payments WHERE id=$1${customerId ? " AND customer_id=$2" : ""}`,
+      customerId ? [id, customerId] : [id],
+    )
+  ).rows[0];
+  if (!row) fail(404, "Test ödənişi tapılmadı.");
+  return sandboxPaymentReceipt(row);
 }
 export async function fulfill(client, orderId, actor = null, manualNote = "") {
   const order = (

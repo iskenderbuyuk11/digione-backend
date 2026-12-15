@@ -447,6 +447,42 @@ admin.get(
     res.json(row);
   },
 );
+admin.get(
+  "/sandbox-payments",
+  requirePermission("sandbox-payments"),
+  async (req, res) => {
+    const { page, limit } = paging(req);
+    const result = await pool.query(
+      `SELECT s.id,s.number,s.customer_id,s.items,s.subtotal_cents,s.discount_cents,s.bonus_spent,s.total_cents,s.currency,s.status,s.created_at,c.name AS customer_name,c.email AS customer_email,count(*) OVER() AS full_count FROM sandbox_payments s JOIN customers c ON c.id=s.customer_id WHERE (s.number::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1) ORDER BY s.created_at DESC,s.id LIMIT $2 OFFSET $3`,
+      [
+        `%${text(req.query.q).replace(/^TST-/i, "")}%`,
+        limit,
+        (page - 1) * limit,
+      ],
+    );
+    res.json({
+      items: result.rows,
+      total: Number(result.rows[0]?.full_count || 0),
+      page,
+      limit,
+    });
+  },
+);
+admin.get(
+  "/sandbox-payments/:id",
+  requirePermission("sandbox-payments"),
+  async (req, res) => {
+    if (!uuid(req.params.id)) fail(404, "Test ödənişi tapılmadı.");
+    const row = (
+      await pool.query(
+        "SELECT s.*,c.name AS customer_name,c.email AS customer_email FROM sandbox_payments s JOIN customers c ON c.id=s.customer_id WHERE s.id=$1",
+        [req.params.id],
+      )
+    ).rows[0];
+    if (!row) fail(404, "Test ödənişi tapılmadı.");
+    res.json(row);
+  },
+);
 admin.get("/payments", requirePermission("payments"), async (req, res) => {
   const { page, limit } = paging(req);
   const result = await pool.query(

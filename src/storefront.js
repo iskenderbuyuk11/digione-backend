@@ -31,6 +31,8 @@ import {
   orderDetails,
   confirmPayment,
   fulfill,
+  createSandboxPayment,
+  sandboxPaymentDetails,
 } from "./commerce.js";
 import { mailReady, sendMail } from "./mail.js";
 import { events, changed, contentVersion } from "./events.js";
@@ -740,7 +742,44 @@ store.post(
   "/customer/checkout/quote",
   customerOnly,
   publicLimit,
-  async (req, res) => res.json(await quoteOrder(req.customer, req.body)),
+  async (req, res) => {
+    const settings = await getConfig("settings");
+    const sandboxAvailable =
+      settings.maintenance === true &&
+      settings.sandboxPaymentsActive === true &&
+      req.developerMaintenance?.allowed === true;
+    res.json(
+      await quoteOrder(req.customer, req.body, { sandboxAvailable }),
+    );
+  },
+);
+store.post(
+  "/customer/sandbox-payments",
+  customerOnly,
+  publicLimit,
+  async (req, res) => {
+    const settings = await getConfig("settings");
+    if (
+      settings.maintenance !== true ||
+      settings.sandboxPaymentsActive !== true ||
+      req.developerMaintenance?.allowed !== true
+    )
+      fail(403, "Test ödənişi yalnız texniki rejimdə və icazəli IP-dən mümkündür.");
+    const testPayment = await createSandboxPayment(req.customer, req.body);
+    changed();
+    res.status(201).json({ testPayment });
+  },
+);
+store.get(
+  "/customer/sandbox-payments/:id",
+  customerOnly,
+  async (req, res) =>
+    res.json({
+      testPayment: await sandboxPaymentDetails(
+        req.params.id,
+        req.customer.id,
+      ),
+    }),
 );
 store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
   const o = await orderDetails(req.params.id, req.customer.id);

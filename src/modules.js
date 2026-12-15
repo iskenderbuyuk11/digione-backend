@@ -251,6 +251,7 @@ const fields = {
       default: true,
     }),
     f("manualPayments", "Manual ödəniş / bank köçürməsi", "boolean"),
+    f("sandboxPaymentsActive", "Test ödənişi (yalnız texniki rejimdə)", "boolean", { default: false }),
     f("searchConsoleVerification", "Google Search Console təsdiq kodu"),
     f("seoImage", "SEO paylaşım şəkli", "image"),
     f("demoCheckoutActive", "Sürətli alış üçün demo ödəniş", "boolean", {
@@ -365,6 +366,13 @@ export const modules = [
       special: true,
       readonly: true,
     },
+  ),
+  definition(
+    "sandbox-payments",
+    "Test ödənişləri",
+    "wallet-cards",
+    "Maliyyə",
+    { special: true, readonly: true, superOnly: true },
   ),
   definition("payments", "Ödənişlər", "wallet-cards", "Mağaza idarəetməsi", {
     readonly: true,
