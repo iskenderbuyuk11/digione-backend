@@ -30,6 +30,7 @@ import { rewards } from "./rewards.js";
 import { support, chat } from "./support.js";
 import { streamer } from "./streamer.js";
 import {maintenancePublic,maintenanceGuard,maintenancePolicy} from './developer-access.js';
+import { recordAdminSecurityEvent, trustedProxy, trustedProxyAddresses } from "./admin-security.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
@@ -44,13 +45,9 @@ export function createApp() {
       res.set("X-Robots-Tag", "noindex, nofollow");
     next();
   });
-  if (process.env.TRUST_PROXY)
-    app.set(
-      "trust proxy",
-      process.env.TRUST_PROXY.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+  const trustedProxies = trustedProxyAddresses();
+  if (trustedProxies.length)
+    app.set("trust proxy", (address, index) => trustedProxy(address, index, trustedProxies));
   app.use((req, res, next) => {
     req.requestId = crypto.randomUUID();
     res.set("X-Request-ID", req.requestId);
@@ -181,6 +178,11 @@ export function createApp() {
     res.set("Cache-Control", "no-store").json({ ok: true }),
   );
   app.use(identities);
+  app.use((req, res, next) => {
+    if (req.method === "GET" && /^\/admin(?:\/.*)?$/.test(req.path) && !req.path.startsWith("/admin/assets/"))
+      void recordAdminSecurityEvent(req, "page_view", "viewed");
+    next();
+  });
   app.use(
     "/api",
     (req, res, next) => {

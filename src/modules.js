@@ -472,6 +472,13 @@ export const modules = [
     "Sistem",
     { special: true, superOnly: true },
   ),
+  definition(
+    "security-history",
+    "Təhlükəsizlik və giriş tarixçəsi",
+    "shield-alert",
+    "Sistem",
+    { special: true, readonly: true, superOnly: true },
+  ),
 ];
 export const moduleMap = new Map(modules.map((m) => [m.id, m]));
 export const actions = ["read", "create", "update", "delete", "publish"];

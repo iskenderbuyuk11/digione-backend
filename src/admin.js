@@ -45,6 +45,7 @@ import {
 import { changed } from "./events.js";
 import { isMp3 } from "./audio.js";
 import { developerAdmin } from "./developer-access.js";
+import { adminSecurityRouter } from "./admin-security.js";
 export const admin = Router();
 admin.use((req, res, next) =>
   req.admin
@@ -53,6 +54,7 @@ admin.use((req, res, next) =>
 );
 admin.use(adminMfaGuard);
 admin.use("/developer-access", developerAdmin);
+admin.use("/security-history", adminSecurityRouter());
 admin.use("/support-operators", supportManagement);
 admin.use("/wheel", wheelAdmin);
 admin.use("/rewards", rewardAdmin);

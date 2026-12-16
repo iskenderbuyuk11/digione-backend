@@ -39,6 +39,9 @@ export async function runJobs() {
     await pool.query("DELETE FROM streamer_sessions WHERE expires_at<now()");
     await pool.query("DELETE FROM streamer_handoffs WHERE expires_at<now()");
     await pool.query("DELETE FROM streamer_tokens WHERE expires_at<now()");
+    await pool.query("DELETE FROM admin_security_events WHERE created_at<now()-interval '90 days'");
+    await pool.query("DELETE FROM admin_security_ip_state WHERE first_seen_at<now()-interval '30 days' AND coalesce(locked_until,now())<now() AND coalesce(last_failure_at,first_seen_at)<now()-interval '30 days'");
+    await pool.query("DELETE FROM admin_security_geo_cache WHERE expires_at<now()-interval '30 days'");
     const expired = (
       await pool.query(
         "SELECT id FROM orders WHERE status='pending' AND payment_status='unpaid' AND created_at<now()-interval '30 minutes' LIMIT 100",

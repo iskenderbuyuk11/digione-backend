@@ -31,6 +31,7 @@ import {
 } from "./security.js";
 import { can, modules } from "./modules.js";
 import { googleAuth, completeGoogleLink } from "./google-auth.js";
+import { adminLoginState, clearAdminFailures, recordAdminSecurityEvent, registerAdminFailure } from "./admin-security.js";
 export const auth = Router();
 auth.use("/google", googleAuth);
 auth.use("/customer", passwordReset);
@@ -120,15 +121,24 @@ auth.post("/admin/setup", limit, async (req, res) => {
     });
 });
 auth.post("/admin/login", limit, async (req, res) => {
+  const guard = await adminLoginState(req);
+  if (guard.locked_until && new Date(guard.locked_until) > new Date()) {
+    const blocked = await recordAdminSecurityEvent(req, "login_blocked", "blocked", { failures: Number(guard.failures || 0) });
+    const recent = await pool.query("SELECT count(*) FROM admin_security_events WHERE ip_key=$1 AND event_type='login_blocked' AND created_at>now()-interval '15 minutes'", [blocked.ipKey]);
+    if (Number(recent.rows[0].count) >= 3) await recordAdminSecurityEvent(req, "suspicious_activity", "warning", { failures: Number(guard.failures || 0) });
+    return res.status(429).json({ error: "Çoxsaylı uğursuz cəhdə görə giriş 15 dəqiqəlik bloklanıb." });
+  }
   const parsed = credentials.safeParse({
     ...req.body,
     email: String(req.body.email || "").trim(),
   });
-  if (!parsed.success)
+  if (!parsed.success) {
+    await registerAdminFailure(req);
     return res.status(422).json({
       error: "Giriş məlumatlarını yoxlayın.",
       fields: { email: "Düzgün e-poçt və şifrə daxil edin." },
     });
+  }
   const admin = (
     await pool.query("SELECT * FROM administrators WHERE email=$1", [
       parsed.data.email,
@@ -138,8 +148,10 @@ auth.post("/admin/login", limit, async (req, res) => {
     parsed.data.password,
     admin?.password_hash || (await dummy),
   );
-  if (!admin?.active || admin.support_only || !valid)
+  if (!admin?.active || admin.support_only || !valid) {
+    await registerAdminFailure(req);
     fail(401, "E-poçt və ya şifrə yanlışdır.");
+  }
   if (admin.mfa_secret) {
     const challenge = random();
     await pool.query(
@@ -152,6 +164,8 @@ auth.post("/admin/login", limit, async (req, res) => {
     await createSession(client, res, "admin", admin.id);
     await audit(client, admin, "login", "authentication", admin.id);
   });
+  await clearAdminFailures(req);
+  await recordAdminSecurityEvent(req, "login_success", "success", { adminId: admin.id, notify: true });
   res.json({
     ok: true,
     mfaEnrollmentRequired: config.production,
@@ -159,7 +173,15 @@ auth.post("/admin/login", limit, async (req, res) => {
   });
 });
 auth.post("/admin/mfa-login", limit, async (req, res) => {
+  const existingGuard = await adminLoginState(req);
+  if (existingGuard.locked_until && new Date(existingGuard.locked_until) > new Date()) {
+    const blocked = await recordAdminSecurityEvent(req, "login_blocked", "blocked", { failures: Number(existingGuard.failures || 0) });
+    const recent = await pool.query("SELECT count(*) FROM admin_security_events WHERE ip_key=$1 AND event_type='login_blocked' AND created_at>now()-interval '15 minutes'", [blocked.ipKey]);
+    if (Number(recent.rows[0].count) >= 3) await recordAdminSecurityEvent(req, "suspicious_activity", "warning", { failures: Number(existingGuard.failures || 0) });
+    return res.status(429).json({ error: "Çoxsaylı uğursuz cəhdə görə giriş 15 dəqiqəlik bloklanıb." });
+  }
   let accepted = false;
+  let authenticatedAdminId = null;
   await transaction(async (client) => {
     const challenge = (
       await client.query(
@@ -189,9 +211,16 @@ auth.post("/admin/mfa-login", limit, async (req, res) => {
     ]);
     await createSession(client, res, "admin", admin.id, { mfaVerified: true });
     await audit(client, admin, "login_mfa", "authentication", admin.id);
+    authenticatedAdminId = admin.id;
     accepted = true;
   });
-  if (!accepted) fail(401, "Təsdiq kodu yanlışdır və ya müddəti bitib.");
+  if (!accepted) {
+    const guard = await registerAdminFailure(req, "mfa_failed");
+    if (guard.failures >= 5) await recordAdminSecurityEvent(req, "login_blocked", "blocked", { failures: guard.failures });
+    fail(401, "Təsdiq kodu yanlışdır və ya müddəti bitib.");
+  }
+  await clearAdminFailures(req);
+  await recordAdminSecurityEvent(req, "mfa_success", "success", { adminId: authenticatedAdminId, notify: true });
   res.json({ ok: true, csrf: csrfToken(req, res) });
 });
 auth.post("/admin/logout", async (req, res) => {
