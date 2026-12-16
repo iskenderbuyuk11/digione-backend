@@ -13,9 +13,13 @@ export function trustedProxyAddresses() {
   const value = (process.env.TRUST_PROXY || "").trim();
   if (!value) return [];
   const entries = value.split(",").map((item) => item.trim()).filter(Boolean);
-  if (entries.some((item) => net.isIP(item) === 0))
-    throw new Error("TRUST_PROXY yalnız dəqiq IP ünvanlarından ibarət olmalıdır; true, hop sayı, CIDR və * qəbul edilmir.");
-  return [...new Set(entries.map((item) => item.startsWith("::ffff:") ? item.slice(7) : item))];
+  if (entries.some((item) => item.toLowerCase() !== "loopback" && net.isIP(item) === 0))
+    throw new Error("TRUST_PROXY-də dəqiq IP ünvanı və ya loopback yazın; true, hop sayı, CIDR və * qəbul edilmir.");
+  return [...new Set(entries.flatMap((item) =>
+    item.toLowerCase() === "loopback"
+      ? ["127.0.0.1", "::1"]
+      : [item.startsWith("::ffff:") ? item.slice(7) : item],
+  ))];
 }
 
 export function trustedProxy(address, _index, list = trustedProxyAddresses()) {
