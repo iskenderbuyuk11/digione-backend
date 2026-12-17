@@ -46,6 +46,7 @@ import { changed } from "./events.js";
 import { isMp3 } from "./audio.js";
 import { developerAdmin } from "./developer-access.js";
 import { adminSecurityRouter } from "./admin-security.js";
+import { insights } from "./admin-insights.js";
 export const admin = Router();
 admin.use((req, res, next) =>
   req.admin
@@ -142,6 +143,11 @@ admin.get("/search", async (req, res) => {
 admin.get("/dashboard", requirePermission("dashboard"), async (req, res) =>
   res.json(await statistics(req)),
 );
+admin.get("/insights", async (req, res) => {
+  if (!can(req.admin, "dashboard") && !can(req.admin, "analytics"))
+    fail(403, "Bu əməliyyat üçün səlahiyyət yoxdur.");
+  res.json(await insights(req));
+});
 admin.get("/operations", requirePermission("dashboard"), async (req, res) =>
   res.json(await operationStatus(pool)),
 );
