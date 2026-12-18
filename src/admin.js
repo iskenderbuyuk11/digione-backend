@@ -1496,7 +1496,7 @@ admin.put("/:collection/:id", async (req, res) => {
     );
     if (["header", "settings"].includes(collection)) {
       const branding = Object.fromEntries(
-        ["name", "logo", "favicon"]
+        ["name", "logo", "logoLight", "logoDark", "favicon"]
           .filter((key) => value[key] !== row.data[key])
           .map((key) => [key, value[key]]),
       );

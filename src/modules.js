@@ -210,6 +210,8 @@ const fields = {
   header: [
     f("name", "Saytın adı", "text", { default: "Digione.az" }),
     f("logo", "Loqo", "image"),
+    f("logoLight", "İşıqlı rejim loqosu", "image"),
+    f("logoDark", "Tünd rejim loqosu", "image"),
     f("favicon", "Favicon", "image"),
     f("tagline", "Şüar"),
     f("placeholder", "Axtarış yazısı"),
@@ -237,6 +239,8 @@ const fields = {
     f("name", "Saytın adı", "text", { default: "Digione.az" }),
     f("description", "Sayt açıqlaması", "textarea"),
     f("logo", "Loqo", "image"),
+    f("logoLight", "İşıqlı rejim loqosu", "image"),
+    f("logoDark", "Tünd rejim loqosu", "image"),
     f("favicon", "Favicon", "image"),
     selector("currency", "Valyuta", ["AZN"], { default: "AZN" }),
     f("brandColor", "Əsas brend rəngi", "color", { default: "#f6cf32" }),

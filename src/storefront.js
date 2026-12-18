@@ -409,6 +409,19 @@ async function buildPublicData() {
     bonus: await getConfig("bonus"),
   }));
 }
+store.get("/branding", async (req, res) => {
+  const [settings, header] = await Promise.all([
+    getConfig("settings"),
+    getConfig("header"),
+  ]);
+  const branding = Object.fromEntries(
+    ["logo", "logoLight", "logoDark", "favicon"].map((key) => [
+      key,
+      String(settings[key] || header[key] || "").replace(/^(assets|uploads)\//, "/$1/"),
+    ]),
+  );
+  res.set("Cache-Control", "no-store").json(publicUrls(branding));
+});
 store.get("/storefront-data.js", async (req, res) => {
   const d = await publicData();
   // Keep existing informational page text while all editable sections come from PostgreSQL.
