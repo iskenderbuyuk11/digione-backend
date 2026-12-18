@@ -25,7 +25,7 @@ echo 'GitHub-dan fayllar alınır...'
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-frontend.git "$release/frontend"
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-backend.git "$release/backend"
 # Pin the matching frontend/backend revisions for this feature release.
-git -C "$release/frontend" fetch --quiet --depth 1 origin eb3abe814d81b8189bd10ebbd0546f49155a60f7
+git -C "$release/frontend" fetch --quiet --depth 1 origin 345b1fb7241e9e66e6ddc974a5cd47a2f928672a
 git -C "$release/frontend" checkout --quiet --detach FETCH_HEAD
 git -C "$release/backend" fetch --quiet --depth 1 origin 873a7b654b56cd51a926a6c6522a209eae2141ef
 git -C "$release/backend" checkout --quiet --detach FETCH_HEAD
