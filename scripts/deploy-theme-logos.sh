@@ -25,8 +25,9 @@ echo 'GitHub-dan fayllar alınır...'
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-frontend.git "$release/frontend"
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-backend.git "$release/backend"
 # Pin the matching frontend/backend revisions for this feature release.
-git -C "$release/frontend" fetch --quiet --depth 1 origin 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d
-git -C "$release/frontend" checkout --quiet --detach FETCH_HEAD
+git -C "$release/frontend" fetch --quiet --depth 1 origin 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d 3f482ba0ef91f0575dc51fa72bf0d5ec207d2b61
+git -C "$release/frontend" checkout --quiet --detach 3f482ba0ef91f0575dc51fa72bf0d5ec207d2b61
+git -C "$release/frontend" diff --name-only --diff-filter=D -z 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d HEAD -- admin/ > "$release/removed-admin-files"
 git -C "$release/backend" fetch --quiet --depth 1 origin 873a7b654b56cd51a926a6c6522a209eae2141ef
 git -C "$release/backend" checkout --quiet --detach FETCH_HEAD
 
@@ -34,7 +35,8 @@ for file in modules.js admin.js storefront.js; do
     test -s "$release/backend/src/$file"
     node --check "$release/backend/src/$file"
 done
-test -s "$release/frontend/admin/pages/tailadmin.html"
+test -s "$release/frontend/admin/pages/index.html"
+test -s "$release/frontend/admin/pages/login.html"
 test -s "$release/frontend/assets/js/branding.js"
 test -s "$release/frontend/assets/js/page-loader.js"
 
@@ -69,6 +71,9 @@ trap 'false' INT TERM
 echo 'Loading və loqo dəyişiklikləri yerləşdirilir...'
 rsync -a --exclude='.git/' --exclude='.cpanel.yml' "$release/frontend/" /var/www/digione/
 rsync -a --exclude='.git/' --exclude='.cpanel.yml' "$release/frontend/" /srv/digione/frontend/
+while IFS= read -r -d '' file; do
+    rm -f -- "/var/www/digione/$file" "/srv/digione/frontend/$file"
+done < "$release/removed-admin-files"
 for file in modules.js admin.js storefront.js; do
     install -o digione -g digione -m 644 "$release/backend/src/$file" "/srv/digione/backend/src/$file"
 done
