@@ -25,8 +25,8 @@ echo 'GitHub-dan fayllar alınır...'
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-frontend.git "$release/frontend"
 git clone --quiet --depth 1 --branch main https://github.com/iskenderbuyuk11/digione-backend.git "$release/backend"
 # Pin the matching frontend/backend revisions for this feature release.
-git -C "$release/frontend" fetch --quiet --depth 1 origin 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d 3f482ba0ef91f0575dc51fa72bf0d5ec207d2b61
-git -C "$release/frontend" checkout --quiet --detach 3f482ba0ef91f0575dc51fa72bf0d5ec207d2b61
+git -C "$release/frontend" fetch --quiet --depth 1 origin 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d 4ca07243005ab6c7093201ba8dd9c6c140c90012
+git -C "$release/frontend" checkout --quiet --detach 4ca07243005ab6c7093201ba8dd9c6c140c90012
 git -C "$release/frontend" diff --name-only --diff-filter=D -z 7f8b10ab9c9466a11be8060e6c87d5b66af3ee1d HEAD -- admin/ > "$release/removed-admin-files"
 git -C "$release/backend" fetch --quiet --depth 1 origin 873a7b654b56cd51a926a6c6522a209eae2141ef
 git -C "$release/backend" checkout --quiet --detach FETCH_HEAD
@@ -37,6 +37,7 @@ for file in modules.js admin.js storefront.js; do
 done
 test -s "$release/frontend/admin/pages/index.html"
 test -s "$release/frontend/admin/pages/login.html"
+test -s "$release/frontend/admin/assets/admin-interface.css"
 test -s "$release/frontend/assets/js/branding.js"
 test -s "$release/frontend/assets/js/page-loader.js"
 
