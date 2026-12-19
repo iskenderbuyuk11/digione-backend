@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import "../env.js";
 import supertest from "supertest";
+import nodemailer from "nodemailer";
 const target = new URL(process.env.TEST_DATABASE_URL);
 assert.ok(
   ["localhost", "127.0.0.1"].includes(target.hostname) &&
@@ -10,13 +11,14 @@ assert.ok(
 );
 process.env.DATABASE_URL = target.href;
 process.env.NODE_ENV = "test";
-const { pool } = await import("../src/db.js"),
+const { pool, transaction } = await import("../src/db.js"),
   { migrate } = await import("../scripts/migrate.js"),
   { seed } = await import("../scripts/seed.js"),
   { hash } = await import("../src/security.js"),
   { createApp } = await import("../src/app.js"),
   { config } = await import("../src/config.js"),
-  { processRewardQueue } = await import("../src/reward-program.js"),
+  { processRewardQueue, attributeReferral, reconcileRewards } = await import("../src/reward-program.js"),
+  { issueEmailVerification } = await import("../src/email-verification.js"),
   { getWheelSettings } = await import("../src/wheel-settings.js");
 const app = createApp();
 let customer, other, admin, buyer, owner;
@@ -275,11 +277,60 @@ test("Rewards: distinct views and favorites, verified referral, review and refun
   });
   assert.equal(signup.status, 201, JSON.stringify(signup.body));
   const invitee = (await pool.query("SELECT id FROM customers WHERE email='invited-test@test.invalid'")).rows[0].id;
-  const token = crypto.randomBytes(32).toString("hex");
-  await pool.query("UPDATE reward_referral_tokens SET digest=$2 WHERE invitee_id=$1", [invitee, hash(token)]);
-  assert.equal((await send(guest, "rewards/referrals/verify", { token })).status, 200);
-  assert.equal((await send(guest, "rewards/referrals/verify", { token })).status, 404);
+  assert.equal((await guest.get("/api/auth/customer/session")).body.customer.email_verified_at, null);
+  await pool.query(`INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,status,payment_status,completed_at)
+    VALUES($1,100,100,'pre-email-order','completed','paid',now())`, [invitee]);
+  await pool.query("INSERT INTO reward_reconcile_queue(customer_id) VALUES($1) ON CONFLICT DO NOTHING", [invitee]);
   await processRewardQueue();
+  let pending = (await buyer.get("/api/rewards/program")).body.program.referrals;
+  assert.equal(pending.totals.points, 0);
+  assert.equal(pending.totals.pendingCount, 1);
+  assert.equal(pending.friends[0].tasks[0].status, "email");
+  assert.equal(pending.friends[0].verified, false);
+  // Old verification timestamps (including those set by the purchase bypass)
+  // are not proof of ownership of the current email.
+  await pool.query("UPDATE reward_referrals SET verified_at=now() WHERE invitee_id=$1", [invitee]);
+  await transaction((db) => reconcileRewards(db, invitee));
+  assert.equal((await buyer.get("/api/rewards/program")).body.program.referrals.totals.points, 0);
+
+  const sendPath = "auth/customer/email-verification/send", confirmPath = "auth/customer/email-verification/confirm";
+  assert.equal((await send(guest, sendPath, {})).status, 503);
+  const originalTransport = nodemailer.createTransport;
+  const previousFrom = process.env.SMTP_FROM;
+  let message;
+  process.env.SMTP_HOST = "smtp.test.invalid";
+  process.env.SMTP_FROM = "test@digione.invalid";
+  nodemailer.createTransport = () => ({ sendMail: async (mail) => { message = mail; } });
+  try {
+    const sent = await send(guest, sendPath, {});
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(sent.body.cooldownSeconds, 60);
+    assert.equal(message.to, "invited-test@test.invalid");
+    const token = /verify-email=([a-f0-9]{64})/.exec(message.text)[1];
+    assert.ok(token);
+    const stored = (await pool.query("SELECT token_hash,email FROM customer_email_verifications WHERE customer_id=$1", [invitee])).rows[0];
+    assert.equal(stored.token_hash, hash(token));
+    assert.equal(stored.email, message.to);
+    assert.ok(!(await pool.query("SELECT body FROM email_outbox WHERE recipient=$1 ORDER BY created_at DESC LIMIT 1", [message.to])).rows[0].body.includes(token));
+    assert.equal((await send(guest, sendPath, {})).status, 429);
+    const anonymous = await agent();
+    assert.equal((await send(anonymous, sendPath, {})).status, 401);
+    assert.equal((await send(anonymous, "rewards/referrals/verify", { token })).status, 410);
+    const confirmations = await Promise.all([
+      send(guest, confirmPath, { token }), send(anonymous, confirmPath, { token }),
+    ]);
+    assert.deepEqual(confirmations.map((r) => r.status).sort(), [200, 404]);
+    assert.equal((await send(guest, confirmPath, { token })).status, 404);
+    assert.ok((await guest.get("/api/auth/customer/session")).body.customer.email_verified_at);
+    assert.equal((await send(guest, sendPath, {})).body.verified, true);
+  } finally {
+    nodemailer.createTransport = originalTransport;
+    process.env.SMTP_HOST = "";
+    if (previousFrom === undefined) delete process.env.SMTP_FROM;
+    else process.env.SMTP_FROM = previousFrom;
+  }
+  await Promise.all([processRewardQueue(), processRewardQueue()]);
+  await Promise.all([transaction((db) => reconcileRewards(db, invitee)), transaction((db) => reconcileRewards(db, invitee))]);
   assert.equal((await buyer.get("/api/rewards/program")).body.program.referrals.totals.points, 20);
   const order = (await pool.query(`
     INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key)
@@ -291,7 +342,12 @@ test("Rewards: distinct views and favorites, verified referral, review and refun
   ]);
   await pool.query("UPDATE entities SET data=data||'{\"status\":\"published\"}' WHERE collection='reviews' AND id='reward-test-review'");
   await processRewardQueue();
-  assert.equal((await buyer.get("/api/rewards/program")).body.program.referrals.totals.points, 70);
+  const completed = (await buyer.get("/api/rewards/program")).body.program.referrals;
+  assert.equal(completed.totals.points, 70);
+  assert.equal(completed.totals.completed, 1);
+  assert.equal(completed.totals.pendingCount, 0);
+  assert.equal(completed.friends[0].completed, true);
+  assert.ok(!JSON.stringify(completed.friends).includes("invited-test@test.invalid"));
   await pool.query("UPDATE orders SET status='refunded',payment_status='refunded' WHERE id=$1", [order]);
   await processRewardQueue();
   await processRewardQueue();
@@ -302,6 +358,91 @@ test("Rewards: distinct views and favorites, verified referral, review and refun
   assert.equal((await owner.get("/api/admin/rewards")).status, 200);
   assert.equal((await owner.get("/api/admin/rewards/progress/" + customer)).status, 200);
 });
+test("Email verification: normal signup, invalid referral, email edits, expired links and resend quota", async () => {
+  const guest = await agent(), otherGuest = await agent();
+  const signup = { name: "Normal Customer", email: "normal-email@test.invalid", phone: "+994501234568", password: "normal-email-password" };
+  assert.equal((await send(guest, "auth/customer/register", { ...signup, referral: "bad" })).status, 422);
+  assert.equal((await send(guest, "auth/customer/register", { ...signup, referral: "f".repeat(24) })).status, 422);
+  await pool.query("INSERT INTO customers(name,email,password_hash) VALUES('Legacy','LEGACY-CASE@test.invalid','unused')");
+  assert.equal((await send(guest, "auth/customer/register", { ...signup, email: "legacy-case@test.invalid" })).status, 409);
+  assert.equal((await send(guest, "auth/customer/register", signup)).status, 201);
+  const id = (await guest.get("/api/auth/customer/session")).body.customer.id;
+  assert.equal((await pool.query("SELECT * FROM reward_referrals WHERE invitee_id=$1", [id])).rowCount, 0);
+  const ownCode = (await pool.query("INSERT INTO reward_invite_codes(customer_id) VALUES($1) RETURNING code", [id])).rows[0].code;
+  await assert.rejects(transaction((db) => attributeReferral(db, id, ownCode)), (e) => e.status === 422);
+  const inviterCode = (await pool.query("SELECT code FROM reward_invite_codes WHERE customer_id=$1", [customer])).rows[0].code;
+  assert.equal((await send(otherGuest, "auth/customer/register", { ...signup, referral: inviterCode })).status, 409);
+  assert.equal((await send(otherGuest, "auth/customer/login", { email: signup.email, password: signup.password, referral: inviterCode })).status, 200);
+  assert.equal((await pool.query("SELECT * FROM reward_referrals WHERE invitee_id=$1", [id])).rowCount, 0);
+  const confirm = "auth/customer/email-verification/confirm";
+  assert.equal((await send(guest, confirm, { token: "invalid" })).status, 422);
+  assert.equal((await send(guest, confirm, { token: "a".repeat(64) })).status, 404);
+  const first = await issueEmailVerification(id);
+  await pool.query("UPDATE customer_email_verifications SET expires_at=now()-interval '1 second' WHERE customer_id=$1", [id]);
+  assert.equal((await send(guest, confirm, { token: first.token })).status, 404);
+  await assert.rejects(issueEmailVerification(id), (e) => e.status === 429);
+  const cool = () => pool.query("UPDATE customer_email_verification_requests SET requested_at=requested_at-interval '61 seconds' WHERE customer_id=$1", [id]);
+  await cool();
+  const second = await issueEmailVerification(id);
+  const patch = (email) => guest.patch("/api/customer/profile").set("X-CSRF-Token", csrf.get(guest)).send({ ...signup, email, currentPassword: signup.password });
+  assert.equal((await patch("changed-email@test.invalid")).status, 200);
+  assert.equal((await patch(signup.email)).status, 200);
+  assert.equal((await send(guest, confirm, { token: second.token })).status, 404);
+  await cool();
+  const third = await issueEmailVerification(id);
+  assert.equal((await send(guest, confirm, { token: third.token })).status, 200);
+  assert.ok((await guest.get("/api/auth/customer/session")).body.customer.email_verified_at);
+  assert.equal((await patch("changed-email@test.invalid")).status, 200);
+  assert.equal((await guest.get("/api/auth/customer/session")).body.customer.email_verified_at, null);
+  await cool();
+  const fourth = await issueEmailVerification(id);
+  await cool();
+  const fifth = await issueEmailVerification(id);
+  assert.equal((await send(guest, confirm, { token: fourth.token })).status, 404);
+  await cool();
+  await assert.rejects(issueEmailVerification(id), (e) => e.status === 429);
+  assert.equal((await send(guest, confirm, { token: fifth.token })).status, 200);
+});
+
+test("Referral: administrator amounts and cap apply to new credits, not old claims; email changes gate later awards", async () => {
+  const dashboard = (await owner.get("/api/admin/rewards")).body;
+  const register = dashboard.definitions.find((r) => r.id === "register");
+  const rulePath = "/api/admin/rewards/definitions/register";
+  const change = (body) => owner.put(rulePath).set("X-CSRF-Token", csrf.get(owner)).send(body);
+  const changeSettings = (body) => owner.put("/api/admin/rewards/settings").set("X-CSRF-Token", csrf.get(owner)).send(body);
+  assert.equal((await change({ ...register, points: 27 })).status, 200);
+  assert.equal((await changeSettings({ ...dashboard.settings, version: dashboard.version, referralLimit: 29 })).status, 200);
+  const inviter = (await pool.query("INSERT INTO customers(name,email,password_hash) VALUES('Configured Inviter','configured-inviter@test.invalid','unused') RETURNING id")).rows[0].id;
+  const code = (await pool.query("INSERT INTO reward_invite_codes(customer_id) VALUES($1) RETURNING code", [inviter])).rows[0].code;
+  const a = await agent();
+  const signup = { name: "Configured Friend", email: "configured-friend@test.invalid", phone: "+994501234569", password: "configured-friend-password", referral: code };
+  assert.equal((await send(a, "auth/customer/register", signup)).status, 201);
+  const id = (await a.get("/api/auth/customer/session")).body.customer.id;
+  const verify = async () => {
+    const issued = await issueEmailVerification(id);
+    assert.equal((await send(a, "auth/customer/email-verification/confirm", { token: issued.token })).status, 200);
+    await processRewardQueue();
+  };
+  await verify();
+  const points = async () => (await pool.query("SELECT coalesce(sum(points),0)::int AS points FROM reward_claims WHERE customer_id=$1 AND group_key='referrals' AND revoked_at IS NULL", [inviter])).rows[0].points;
+  assert.equal(await points(), 27);
+
+  await pool.query("UPDATE customers SET email='changed-configured-friend@test.invalid' WHERE id=$1", [id]);
+  await pool.query("INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,status,payment_status,completed_at) VALUES($1,1000,1000,'configured-order','completed','paid',now())", [id]);
+  await processRewardQueue();
+  assert.equal(await points(), 27);
+  const updated = (await owner.get("/api/admin/rewards")).body;
+  assert.equal((await changeSettings({ ...updated.settings, version: updated.version, referralLimit: 70 })).status, 200);
+  await processRewardQueue();
+  assert.equal(await points(), 27);
+  await pool.query("UPDATE customer_email_verification_requests SET requested_at=requested_at-interval '61 seconds' WHERE customer_id=$1", [id]);
+  await verify();
+  assert.equal(await points(), 67);
+  assert.equal((await change(register)).status, 200);
+  await processRewardQueue();
+  assert.equal(await points(), 67);
+});
+
 test("Rewards: admin history filters and CSV use the same private data and escape formulas", async () => {
   let r = await owner.get("/api/admin/wheel/history?q=" + customer);
   assert.equal(r.status, 200, JSON.stringify(r.body));

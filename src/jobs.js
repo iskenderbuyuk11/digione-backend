@@ -9,8 +9,9 @@ export async function runJobs() {
   if (running) return;
   running = true;
   try {
+    // Referral processing must not be blocked by an unrelated notification job.
+    await processRewardQueue().catch((error) => console.error("Rewards worker:", error.code || "internal"));
     await runLegalNotifications();
-    await processRewardQueue();
     const expiredCampaigns = (
       await pool.query(
         "UPDATE entities SET data=jsonb_set(data,'{active}','false'::jsonb),version=version+1,updated_at=now() WHERE collection IN ('discounts','coupons','banners') AND deleted_at IS NULL AND data->>'active'='true' AND nullif(data->>'endsAt','')::timestamptz<=now() RETURNING collection,id",

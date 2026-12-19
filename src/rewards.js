@@ -5,7 +5,7 @@ import { customerOnly } from "./security.js";
 import { balance } from "./commerce.js";
 import { wheelState } from "./lucky-wheel.js";
 import { bonusTerms, bonusTermsFor } from "./bonus-terms.js";
-import { claimReward, recordRewardView, rewardConfig, rewardDashboard, verifyReferral } from "./reward-program.js";
+import { claimReward, recordRewardView, rewardConfig, rewardDashboard } from "./reward-program.js";
 export const rewards = Router();
 const rewardLimit = rateLimit({
   windowMs: 60000,
@@ -106,8 +106,7 @@ rewards.post("/views", customerOnly, rewardLimit, async (req, res) => {
   res.status(204).end();
 });
 rewards.post("/referrals/verify", rewardLimit, async (req, res) => {
-  await verifyReferral(req.body.token);
-  res.json({ ok: true });
+  fail(410, "Köhnə dəvət linki artıq etibarlı deyil. Profilim bölməsindən yeni e-mail təsdiqləmə məktubu istəyin.");
 });
 rewards.get("/history", customerOnly, async (req, res) => {
   const page = Number(req.query.page || 1);

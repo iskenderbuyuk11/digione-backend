@@ -65,8 +65,8 @@ rewardAdmin.put("/settings", update, async (req, res) => {
     if (!result.rowCount) fail(409, "Parametrlər dəyişib. Səhifəni yeniləyin.");
     await client.query(`
       INSERT INTO reward_reconcile_queue(customer_id)
-      SELECT invitee_id FROM reward_referrals WHERE verified_at IS NOT NULL
-      ON CONFLICT(customer_id) DO UPDATE SET queued_at=now()
+      SELECT r.invitee_id FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id WHERE c.email_verified_at IS NOT NULL AND r.blocked_reason IS NULL
+      ON CONFLICT(customer_id) DO UPDATE SET queued_at=clock_timestamp()
     `);
     await audit(client, req.admin, "settings_updated", "rewards", "main", data);
   });
@@ -94,8 +94,8 @@ async function saveDefinition(req, res) {
     if (data.group_key === "referrals")
       await client.query(`
         INSERT INTO reward_reconcile_queue(customer_id)
-        SELECT invitee_id FROM reward_referrals WHERE verified_at IS NOT NULL
-        ON CONFLICT(customer_id) DO UPDATE SET queued_at=now()
+        SELECT r.invitee_id FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id WHERE c.email_verified_at IS NOT NULL AND r.blocked_reason IS NULL
+        ON CONFLICT(customer_id) DO UPDATE SET queued_at=clock_timestamp()
       `);
     await audit(client, req.admin, existing ? "definition_updated" : "definition_created", "rewards", data.id, data);
   });
@@ -118,7 +118,7 @@ rewardAdmin.delete("/definitions/:id", requirePermission("rewards", "delete"), a
 rewardAdmin.get("/records/:kind", async (req, res) => {
   const page = Math.max(1, Math.min(100000, parseInt(req.query.page) || 1));
   const query = {
-    referrals: `SELECT r.*,c.name AS customer,p.name AS inviter FROM reward_referrals r
+    referrals: `SELECT r.invitee_id,r.inviter_id,r.created_at,r.blocked_reason,r.verified_at AS legacy_verified_at,c.email_verified_at AS verified_at,c.name AS customer,p.name AS inviter FROM reward_referrals r
       JOIN customers c ON c.id=r.invitee_id JOIN customers p ON p.id=r.inviter_id
       WHERE ($1='' OR c.name ILIKE '%'||$1||'%' OR p.name ILIKE '%'||$1||'%' OR c.id::text=$1)
       ORDER BY r.created_at DESC,r.invitee_id`,
@@ -163,6 +163,7 @@ rewardAdmin.patch("/referrals/:id", update, async (req, res) => {
   const id = parse(z.uuid(), req.params.id);
   const { reason } = parse(z.object({ reason: z.string().trim().min(5).max(300) }), req.body);
   await transaction(async (client) => {
+    await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE", [id]);
     const result = await client.query("UPDATE reward_referrals SET blocked_reason=$2 WHERE invitee_id=$1", [id, reason]);
     if (!result.rowCount) fail(404, "Referal tapılmadı.");
     await queueReward(client, id);

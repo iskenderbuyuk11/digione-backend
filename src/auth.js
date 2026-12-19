@@ -1,5 +1,6 @@
 import { recordLegal, pendingLegal } from "./legal-core.js";
-import { attributeReferral, inviteCode, sendReferralConfirmation } from "./reward-program.js";
+import { attributeReferral } from "./reward-program.js";
+import { emailVerification } from "./email-verification.js";
 import { passwordReset } from "./password-reset.js";
 import { Router } from "express";
 import crypto from "node:crypto";
@@ -35,6 +36,7 @@ import { adminLoginState, clearAdminFailures, recordAdminSecurityEvent, register
 export const auth = Router();
 auth.use("/google", googleAuth);
 auth.use("/customer", passwordReset);
+auth.use("/customer", emailVerification);
 const limit = rateLimit({
   windowMs: 900000,
   limit: 12,
@@ -410,9 +412,13 @@ auth.post("/customer/register", limit, async (req, res) => {
       .status(422)
       .json({ error: "Zəhmət olmasa, qeyd olunan sahələri yoxlayın.", fields });
   const encrypted = await passwordHash(req.body.password);
-  let referralToken;
   try {
     await transaction(async (client) => {
+      // Same email lock as Google registration: legacy mixed-case addresses
+      // must not be registered again under a normalized spelling.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["customer-email:" + parsed.data.email]);
+      if ((await client.query("SELECT 1 FROM customers WHERE lower(email)=$1", [parsed.data.email])).rowCount)
+        fail(409, "Bu e-poçt artıq qeydiyyatdan keçib. Giriş edin.");
       const r = await client.query(
         "INSERT INTO customers(name,email,phone,password_hash) VALUES($1,$2,$3,$4) RETURNING id",
         [fullName, parsed.data.email, phone, encrypted],
@@ -434,11 +440,11 @@ auth.post("/customer/register", limit, async (req, res) => {
             `registration:${r.rows[0].id}`,
           ],
         );
+      await attributeReferral(client, r.rows[0].id, req.body.referral);
       await createSession(client, res, "customer", r.rows[0].id);
-      referralToken = await attributeReferral(client, r.rows[0].id, inviteCode(req.body.referral));
     });
   } catch (error) {
-    if (error.code === "23505")
+    if (error.code === "23505" || (error.status === 409 && error.message.startsWith("Bu e-poçt")))
       return res.status(409).json({
         error: "Bu e-poçt artıq qeydiyyatdan keçib.",
         fields: { email: "Bu e-poçt artıq qeydiyyatdan keçib. Giriş edin." },
@@ -446,9 +452,6 @@ auth.post("/customer/register", limit, async (req, res) => {
     throw error;
   }
   res.status(201).json({ ok: true });
-  sendReferralConfirmation(parsed.data.email, referralToken).catch((error) =>
-    console.error("Referral confirmation:", error.code || "internal"),
-  );
 });
 auth.post("/customer/login", limit, async (req, res) => {
   const parsed = credentials.safeParse({

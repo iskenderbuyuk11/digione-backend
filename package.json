@@ -13,6 +13,7 @@
     "start": "node src/index.js",
     "dev": "node --watch scripts/local.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
+    "audit:referrals": "node scripts/referral-audit.js",
     "backup": "node scripts/backup.js",
     "restore": "node scripts/restore.js",
     "build:frontend": "node scripts/build-frontend.mjs",

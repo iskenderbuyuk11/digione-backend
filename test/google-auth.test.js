@@ -249,6 +249,7 @@ test("Verified Google signup creates one customer, a normal private session and 
   );
   const session = await a.get("/api/auth/customer/session");
   assert.equal(session.body.customer.email, f.payload.email);
+  assert.ok(session.body.customer.email_verified_at);
   assert.equal(session.body.customer.avatar, f.payload.picture);
   assert.equal((await a.get("/api/auth/admin/session")).body.admin, null);
   const id = session.body.customer.id;
@@ -295,6 +296,32 @@ test("Verified Google signup creates one customer, a normal private session and 
     bf = fixture(blocked, { sub: f.payload.sub, email: f.payload.email });
   assert.equal(resultCode(await callback(a, blocked, bf.code)), "blocked");
   assert.equal((await a.get("/api/auth/customer/session")).body.customer, null);
+});
+
+test("Google referral survives the OAuth state and is attributed only on new verified signup", async () => {
+  const inviter = (await pool.query("INSERT INTO customers(name,email,password_hash) VALUES('Google Inviter',$1,'unused') RETURNING id", ["inviter-" + namespace + "@test.invalid"])).rows[0].id;
+  const code = (await pool.query("INSERT INTO reward_invite_codes(customer_id) VALUES($1) RETURNING code", [inviter])).rows[0].code;
+  const a = await agent();
+  const url = await start(a, { referral: code.toUpperCase(), next: "/rewards" });
+  const state = (await pool.query("SELECT reward_invite FROM google_login_states WHERE state_hash=$1", [hash(url.searchParams.get("state"))])).rows[0];
+  assert.equal(state.reward_invite, code);
+  const f = fixture(url);
+  const response = await callback(a, url, f.code);
+  assert.equal(resultCode(response), "success");
+  const customer = (await a.get("/api/auth/customer/session")).body.customer;
+  assert.ok(customer.email_verified_at);
+  const referral = (await pool.query("SELECT inviter_id,verified_at FROM reward_referrals WHERE invitee_id=$1", [customer.id])).rows[0];
+  assert.equal(referral.inviter_id, inviter);
+  assert.ok(referral.verified_at);
+  const { processRewardQueue } = await import("../src/reward-program.js");
+  await Promise.all([processRewardQueue(), processRewardQueue()]);
+  const claims = () => pool.query("SELECT * FROM reward_claims WHERE customer_id=$1 AND scope=$2 AND group_key='referrals'", [inviter, customer.id]);
+  assert.equal((await claims()).rowCount, 1);
+  const again = await start(a, { referral: code });
+  const known = fixture(again, { sub: f.payload.sub, email: f.payload.email });
+  assert.equal(resultCode(await callback(a, again, known.code)), "success");
+  await processRewardQueue();
+  assert.equal((await claims()).rowCount, 1);
 });
 
 test("Official Google verifier rejects forged, expired, wrong-audience/issuer and nonce-mismatched tokens", async () => {

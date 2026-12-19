@@ -1,7 +1,4 @@
-import crypto from "node:crypto";
 import { pool, transaction, notification, fail } from "./db.js";
-import { config } from "./config.js";
-import { sendMail } from "./mail.js";
 import { bonusTermsFor } from "./bonus-terms.js";
 
 export const rewardSignals = {
@@ -21,8 +18,7 @@ export async function rewardConfig(client = pool) {
 }
 
 const active = (d, group) => d.filter((item) => item.active && item.group_key === group);
-const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
-export const inviteCode = (value) => typeof value === "string" && /^[a-f0-9]{24}$/.test(value) ? value : null;
+export const inviteCode = (value) => typeof value === "string" && /^[a-f0-9]{24}$/i.test(value.trim()) ? value.trim().toLowerCase() : null;
 const receipt = (rule) => ({ signal: rule.signal, target: rule.target });
 
 async function rewardDate(client) {
@@ -34,74 +30,41 @@ async function rewardDate(client) {
 
 export async function queueReward(client, id) {
   await client.query(
-    "INSERT INTO reward_reconcile_queue(customer_id) VALUES($1) ON CONFLICT(customer_id) DO UPDATE SET queued_at=now()",
+    "INSERT INTO reward_reconcile_queue(customer_id) VALUES($1) ON CONFLICT(customer_id) DO UPDATE SET queued_at=clock_timestamp()",
     [id],
   );
 }
 
-export async function attributeReferral(client, id, code, verified = false) {
-  if (!inviteCode(code)) return null;
+// Only the registration transactions call this function, after inserting a new customer.
+export async function attributeReferral(client, id, input) {
+  if (input == null || input === "") return;
+  const code = inviteCode(input);
+  if (!code) fail(422, "Dəvət kodu etibarlı deyil.");
   const { settings } = await rewardConfig(client);
-  if (!settings.referrals) return null;
+  if (!settings.referrals) fail(409, "Dəvət proqramı hazırda aktiv deyil.");
   const inviter = (await client.query(`
-    SELECT c.id,c.phone FROM reward_invite_codes w JOIN customers c ON c.id=w.customer_id
+    SELECT c.id FROM reward_invite_codes w JOIN customers c ON c.id=w.customer_id
     WHERE w.code=$1 AND c.id<>$2 AND c.active FOR UPDATE OF c
   `, [code, id])).rows[0];
-  if (!inviter) return null;
+  if (!inviter) fail(422, "Dəvət kodu etibarlı deyil.");
   const day = await rewardDate(client);
-  const { attempts, samePhone } = (await client.query(`
+  const { attempts, samePhone, verified } = (await client.query(`
     SELECT
       (SELECT count(*)::int FROM reward_referrals WHERE inviter_id=$1
        AND (created_at AT TIME ZONE 'Asia/Baku')::date=$3::date AND blocked_reason IS NULL) AS attempts,
-      EXISTS(SELECT 1 FROM customers c JOIN customers other ON c.id<>other.id AND c.phone=other.phone
-        WHERE c.id=$2 AND c.phone<>'') AS "samePhone"
+      EXISTS(SELECT 1 FROM customers c JOIN customers other ON c.id<>other.id
+        AND regexp_replace(c.phone,'[^0-9]','','g')=regexp_replace(other.phone,'[^0-9]','','g')
+        WHERE c.id=$2 AND regexp_replace(c.phone,'[^0-9]','','g')<>'') AS "samePhone",
+      (SELECT email_verified_at IS NOT NULL FROM customers WHERE id=$2) AS verified
   `, [inviter.id, id, day.day])).rows[0];
   const blocked = samePhone ? "Telefon nömrəsi başqa hesabda istifadə olunur"
     : attempts >= settings.referralsPerDay ? "Gündəlik dəvət limiti" : null;
-  await client.query(`
+  const inserted = await client.query(`
     INSERT INTO reward_referrals(invitee_id,inviter_id,verified_at,blocked_reason)
     VALUES($1,$2,CASE WHEN $3::boolean AND $4::text IS NULL THEN now() END,$4)
+    ON CONFLICT(invitee_id) DO NOTHING
   `, [id, inviter.id, verified, blocked]);
-  if (blocked) return null;
-  if (verified) {
-    await queueReward(client, id);
-    return null;
-  }
-  const token = crypto.randomBytes(32).toString("hex");
-  await client.query(
-    "INSERT INTO reward_referral_tokens(digest,invitee_id,expires_at) VALUES($1,$2,now()+interval '48 hours')",
-    [digest(token), id],
-  );
-  return token;
-}
-
-export async function sendReferralConfirmation(email, token) {
-  if (!token) return;
-  const url = new URL("/rewards", config.origin);
-  url.hash = "verify-referral=" + token;
-  return sendMail(
-    email,
-    "DIGIONE dəvət hesabını təsdiqlə",
-    "Dəvətli qeydiyyatını təsdiqləmək üçün 48 saat ərzində bu keçidi aç: " + url.href,
-    { privateBody: "Dəvət təsdiqi məktubu; birdəfəlik keçid saxlanılmır." },
-  );
-}
-
-export async function verifyReferral(token) {
-  if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token))
-    fail(422, "Təsdiq keçidi etibarlı deyil.");
-  return transaction(async (client) => {
-    const row = (await client.query(
-      "DELETE FROM reward_referral_tokens WHERE digest=$1 AND expires_at>now() RETURNING invitee_id",
-      [digest(token)],
-    )).rows[0];
-    if (!row) fail(404, "Bu keçidin vaxtı bitib və ya artıq istifadə edilib.");
-    await client.query(
-      "UPDATE reward_referrals SET verified_at=coalesce(verified_at,now()) WHERE invitee_id=$1 AND blocked_reason IS NULL",
-      [row.invitee_id],
-    );
-    await queueReward(client, row.invitee_id);
-  });
+  if (inserted.rowCount && !blocked && verified) await queueReward(client, id);
 }
 
 export async function recordRewardView(id, product) {
@@ -157,7 +120,8 @@ async function facts(client, id, day) {
       (SELECT count(*)::int FROM activity WHERE kind='login' AND day=$2::date) AS day_login,
       (SELECT coalesce(max(n),0) FROM (SELECT count(*)::int AS n FROM streaks GROUP BY run) s) AS streak,
       (SELECT count(*)::int FROM daily_done) AS tasks,
-      (SELECT count(*)::int FROM reward_referrals WHERE inviter_id=$1 AND verified_at IS NOT NULL AND blocked_reason IS NULL) AS referrals,
+      (SELECT count(*)::int FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id
+        WHERE r.inviter_id=$1 AND c.email_verified_at IS NOT NULL AND c.active AND r.blocked_reason IS NULL) AS referrals,
       (SELECT count(*)::int FROM entities r JOIN qualified q ON q.id::text=r.data#>>'{purchaseVerification,orderId}'
        WHERE r.collection='reviews' AND r.deleted_at IS NULL AND r.data->>'status'='published'
          AND r.data->>'active' IS DISTINCT FROM 'false' AND r.data->>'customerId'=$1::text
@@ -176,7 +140,7 @@ function metric(rule, data, daily = []) {
 }
 
 async function lockCustomer(client, id) {
-  return (await client.query("SELECT id FROM customers WHERE id=$1 AND active FOR UPDATE", [id])).rowCount;
+  return !!(await client.query("SELECT active FROM customers WHERE id=$1 FOR UPDATE", [id])).rows[0]?.active;
 }
 
 async function grant(client, id, rule, scope, points, requirements = []) {
@@ -187,8 +151,9 @@ async function grant(client, id, rule, scope, points, requirements = []) {
   if (previous.rowCount) return 0;
   const source = `reward:${id}:${rule.id}:${scope}`;
   const ledger = (await client.query(`
-    INSERT INTO bonus_ledger(customer_id,amount,reason,source_key) VALUES($1,$2,$3,$4) RETURNING id
+    INSERT INTO bonus_ledger(customer_id,amount,reason,source_key) VALUES($1,$2,$3,$4) ON CONFLICT(source_key) DO NOTHING RETURNING id
   `, [id, points, rule.title, source])).rows[0];
+  if (!ledger) return 0;
   await client.query(`
     INSERT INTO reward_claims(customer_id,definition_id,group_key,signal,target,scope,points,ledger_id,requirements)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -235,43 +200,49 @@ export async function claimReward(id, definition, expectedDay) {
   });
 }
 
-const referralValue = (rule, r, data) => !r.verified_at || r.blocked_reason || !r.active
-  ? 0
-  : rule.signal === "registration" ? 1 : rule.signal === "spending" ? data.biggest_order : data.reviews;
+// The legacy referral timestamp is retained for historical claim checks only.
+const referralValue = (rule, r, data, requireEmail = true) =>
+  !r || !(requireEmail ? r.email_verified_at : r.verified_at) || r.blocked_reason || !r.active
+    ? 0
+    : rule.signal === "registration" ? 1 : rule.signal === "spending" ? data.biggest_order : data.reviews;
 
 export async function reconcileRewards(client, id) {
   const { day } = await rewardDate(client);
-  const data = await facts(client, id, day);
-  const referral = (await client.query(`
-    SELECT r.*,c.active FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id WHERE r.invitee_id=$1
-  `, [id])).rows[0];
-  if (referral && !referral.verified_at && !referral.blocked_reason && data.orders > 0) {
-    referral.verified_at = new Date();
-    await client.query("UPDATE reward_referrals SET verified_at=now() WHERE invitee_id=$1 AND verified_at IS NULL", [id]);
-  }
-  const ids = [...new Set([id, referral?.inviter_id].filter(Boolean))].sort();
+  const relation = (await client.query(
+    "SELECT inviter_id FROM reward_referrals WHERE invitee_id=$1", [id],
+  )).rows[0];
+  const ids = [...new Set([id, relation?.inviter_id].filter(Boolean))].sort();
   const locked = new Set();
+  // Lock both accounts in a stable order, then re-read eligibility. Never use
+  // a stale verification snapshot taken before a concurrent profile edit.
   for (const owner of ids) {
     if (await lockCustomer(client, owner)) locked.add(owner);
   }
+  const referral = (await client.query(`
+    SELECT r.*,c.active,c.email_verified_at FROM reward_referrals r
+      JOIN customers c ON c.id=r.invitee_id WHERE r.invitee_id=$1 FOR UPDATE OF r
+  `, [id])).rows[0];
+  const data = await facts(client, id, day);
   const claims = (await client.query(`
     SELECT * FROM reward_claims WHERE revoked_at IS NULL AND
       ((customer_id=$1 AND group_key<>'referrals' AND signal IN ('orders','spending','reviews','all','tasks'))
-       OR (group_key='referrals' AND scope=$1::text))
+       OR (group_key='referrals' AND scope=$1::text AND customer_id=$2))
     ORDER BY (signal='tasks'),claimed_at
-  `, [id])).rows;
+  `, [id, referral?.inviter_id || null])).rows;
   const days = new Map([[day, data]]);
   for (const claim of claims) {
+    if (claim.group_key === "referrals" &&
+        (claim.legacy_review_reason || (!referral?.verified_at && !referral?.blocked_reason))) continue;
     if (!days.has(claim.scope) && claim.group_key === "daily")
       days.set(claim.scope, await facts(client, id, claim.scope));
     const claimFacts = claim.signal === "tasks" ? await facts(client, id, day) : days.get(claim.scope) || data;
     const qualifies = claim.group_key === "referrals"
-      ? referral && referralValue(claim, referral, data) >= claim.target
+      ? referral && referralValue(claim, referral, data, false) >= claim.target
       : metric(claim, claimFacts,
           claim.requirements.map((r) => ({ ...r, group_key: "daily" }))) >= claim.target;
     if (!qualifies) await revoke(client, claim);
   }
-  if (!referral || !locked.has(referral.inviter_id)) return;
+  if (!referral || !locked.has(id) || !locked.has(referral.inviter_id) || !referral.email_verified_at || referral.blocked_reason) return;
   const { settings, definitions } = await rewardConfig(client);
   if (!settings.referrals) return;
   let remaining = settings.referralLimit - (await client.query(`
@@ -304,6 +275,8 @@ export async function processRewardQueue() {
     }
   }
   await pool.query("DELETE FROM reward_referral_tokens WHERE expires_at<now()");
+  await pool.query("DELETE FROM customer_email_verifications WHERE expires_at<now()");
+  await pool.query("DELETE FROM customer_email_verification_requests WHERE requested_at<now()-interval '1 day'");
 }
 
 export async function rewardDashboard(id, page, { createInvite = true } = {}) {
@@ -320,7 +293,8 @@ export async function rewardDashboard(id, page, { createInvite = true } = {}) {
       SELECT definition_id,scope,points,revoked_at FROM reward_claims WHERE customer_id=$1 AND (scope IN ($2,'lifetime'))
     `, [id, day]),
     pool.query(`
-      SELECT r.invitee_id,r.created_at,r.verified_at,r.blocked_reason,c.active,split_part(c.name,' ',1) AS name,
+      SELECT r.invitee_id,r.created_at,r.verified_at,r.blocked_reason,c.active,c.email_verified_at,
+        left(split_part(c.name,' ',1),1)||'***' AS name,
         coalesce(o.biggest_order,0) AS biggest_order,coalesce(v.reviews,0) AS reviews
       FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id
       LEFT JOIN LATERAL (
@@ -353,24 +327,49 @@ export async function rewardDashboard(id, page, { createInvite = true } = {}) {
       WHERE customer_id=$1 AND group_key='referrals' AND scope=ANY($2::text[])
     `, [id, friends.map((r) => r.invitee_id)]),
     pool.query(`
+      WITH summary AS (
+        SELECT r.*,c.active,c.email_verified_at,
+          (EXISTS (SELECT 1 FROM reward_definitions d WHERE d.group_key='referrals' AND d.active AND d.deleted_at IS NULL)
+            AND NOT EXISTS (
+              SELECT 1 FROM reward_definitions d WHERE d.group_key='referrals' AND d.active AND d.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM reward_claims rc WHERE rc.customer_id=$1
+                  AND rc.definition_id=d.id AND rc.scope=r.invitee_id::text AND rc.revoked_at IS NULL)
+            )) AS all_paid
+        FROM reward_referrals r JOIN customers c ON c.id=r.invitee_id WHERE r.inviter_id=$1
+      )
       SELECT count(*)::int AS invited,
-        count(*) FILTER (WHERE verified_at IS NOT NULL AND blocked_reason IS NULL)::int AS registered,
-        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=r.invitee_id AND o.status='completed' AND o.payment_status='paid'))::int AS buyers,
+        count(*) FILTER (WHERE email_verified_at IS NOT NULL AND blocked_reason IS NULL AND active)::int AS registered,
+        count(*) FILTER (WHERE email_verified_at IS NOT NULL AND blocked_reason IS NULL AND active AND all_paid)::int AS completed,
+        count(*) FILTER (WHERE blocked_reason IS NULL AND active AND (email_verified_at IS NULL OR NOT all_paid))::int AS "pendingCount",
+        count(*) FILTER (WHERE blocked_reason IS NOT NULL OR NOT active)::int AS blocked,
+        count(*) FILTER (WHERE email_verified_at IS NOT NULL AND blocked_reason IS NULL AND active AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=r.invitee_id AND o.status='completed' AND o.payment_status='paid'))::int AS buyers,
         (SELECT coalesce(sum(points),0)::int FROM reward_claims WHERE customer_id=$1 AND group_key='referrals' AND revoked_at IS NULL) AS points,
-        coalesce(sum(CASE WHEN r.blocked_reason IS NULL THEN least(
+        coalesce(sum(CASE WHEN r.blocked_reason IS NULL AND r.active AND $3::boolean THEN least(
           (SELECT coalesce(sum(d.points),0) FROM reward_definitions d
             WHERE d.group_key='referrals' AND d.active AND d.deleted_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM reward_claims c WHERE c.customer_id=$1 AND c.definition_id=d.id AND c.scope=r.invitee_id::text)),
           greatest(0,$2::int-(SELECT coalesce(sum(c.points),0) FROM reward_claims c
             WHERE c.customer_id=$1 AND c.group_key='referrals' AND c.scope=r.invitee_id::text))
         ) ELSE 0 END),0)::float8 AS pending
-      FROM reward_referrals r WHERE inviter_id=$1
-    `, [id, settings.referralLimit]),
+      FROM summary r
+    `, [id, settings.referralLimit, settings.referrals]),
     createInvite && settings.referrals ? pool.query(`
       INSERT INTO reward_invite_codes(customer_id) VALUES($1)
-      ON CONFLICT(customer_id) DO UPDATE SET customer_id=excluded.customer_id RETURNING code
+      ON CONFLICT DO NOTHING RETURNING code
     `, [id]) : null,
   ]);
+  let code = invite?.rows[0]?.code;
+  if (invite && !code) {
+    // A concurrent request can create the customer's code; re-read it in a
+    // fresh statement. Retry a rare random-code collision without replacing it.
+    for (let attempt = 0; attempt < 4 && !code; attempt++) {
+      code = (await pool.query("SELECT code FROM reward_invite_codes WHERE customer_id=$1", [id])).rows[0]?.code;
+      if (!code) code = (await pool.query(
+        "INSERT INTO reward_invite_codes(customer_id) VALUES($1) ON CONFLICT DO NOTHING RETURNING code", [id],
+      )).rows[0]?.code;
+    }
+    if (!code) fail(503, "Dəvət kodu hazırda yaradıla bilmədi. Yenidən cəhd edin.");
+  }
   return {
     now: new Date(),
     day,
@@ -381,17 +380,28 @@ export async function rewardDashboard(id, page, { createInvite = true } = {}) {
     dailyEarned: claimRows.rows.filter((r) => r.scope === day && !r.revoked_at).reduce((sum, r) => sum + r.points, 0),
     achievements: definitionsFor("achievements").map(decorate),
     referrals: {
-      code: invite?.rows[0].code,
+      code,
       page,
       totals: referralTotals.rows[0],
       rules: referralRules,
-      friends: friends.map(({ invitee_id, name, created_at, verified_at, blocked_reason, active, ...values }) => ({
-        id: invitee_id, name, createdAt: created_at, verified: !!verified_at, blocked: !!blocked_reason,
-        tasks: referralRules.map((rule) => {
-          const claim = friendClaims.rows.find((r) => r.scope === invitee_id && r.definition_id === rule.id);
-          return { id: rule.id, ready: referralValue(rule, { verified_at, blocked_reason, active }, values) >= rule.target, points: claim && !claim.revoked_at ? claim.points : 0 };
-        }),
-      })),
+      friends: friends.map(({ invitee_id, name, created_at, verified_at, email_verified_at, blocked_reason, active, ...values }) => {
+        const claims = friendClaims.rows.filter((r) => r.scope === invitee_id);
+        const remaining = Math.max(0, settings.referralLimit - claims.reduce((n, c) => n + c.points, 0));
+        const blocked = !!blocked_reason || !active;
+        const tasks = referralRules.map((rule) => {
+          const claim = claims.find((r) => r.definition_id === rule.id);
+          const ready = referralValue(rule, { email_verified_at, blocked_reason, active }, values) >= rule.target;
+          const status = claim ? (claim.revoked_at ? "revoked" : "paid")
+            : blocked ? "blocked" : !email_verified_at ? "email"
+              : rule.points > remaining ? "limit" : ready ? "queued" : "requirement";
+          return { id: rule.id, status, ready, points: claim && !claim.revoked_at ? claim.points : 0 };
+        });
+        return {
+          name, createdAt: created_at, verified: !!email_verified_at, blocked,
+          completed: !!email_verified_at && !blocked && tasks.length > 0 && tasks.every((t) => t.status === "paid"),
+          tasks,
+        };
+      }),
     },
   };
 }

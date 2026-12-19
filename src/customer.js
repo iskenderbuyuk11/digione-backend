@@ -126,6 +126,7 @@ customerDashboard.patch("/profile", securityLimit, async (req, res) => {
   }
   try {
     await transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["customer-email:" + parsed.data.email]);
       const current = (
         await client.query(
           "SELECT email,password_hash FROM customers WHERE id=$1 FOR UPDATE",
@@ -137,6 +138,9 @@ customerDashboard.patch("/profile", securityLimit, async (req, res) => {
         !(await verifyPassword(req.body.currentPassword, current.password_hash))
       )
         fail(422, "E-poçtu dəyişmək üçün cari şifrənizi düzgün daxil edin.");
+      if (parsed.data.email !== current.email &&
+          (await client.query("SELECT 1 FROM customers WHERE lower(email)=$1 AND id<>$2", [parsed.data.email, req.customer.id])).rowCount)
+        fail(409, "Bu e-poçt artıq istifadə olunur.");
       await client.query(
         "UPDATE customers SET name=$2,email=$3,phone=$4 WHERE id=$1",
         [
@@ -156,7 +160,7 @@ customerDashboard.patch("/profile", securityLimit, async (req, res) => {
       );
     });
   } catch (error) {
-    if (error.code === "23505")
+    if (error.code === "23505" || (error.status === 409 && error.message.startsWith("Bu e-poçt")))
       return res.status(409).json({
         error: "Bu e-poçt artıq istifadə olunur.",
         fields: { email: "Başqa e-poçt daxil edin." },

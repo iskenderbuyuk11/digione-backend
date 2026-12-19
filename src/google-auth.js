@@ -1,6 +1,7 @@
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
-import { attributeReferral, inviteCode } from "./reward-program.js";
+import { attributeReferral, inviteCode, rewardConfig } from "./reward-program.js";
+import { markEmailVerified } from "./email-verification.js";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
@@ -164,6 +165,9 @@ export async function completeGoogleLink(client, req, res, customer) {
       "INSERT INTO customer_google_accounts(google_subject,customer_id,email) VALUES($1,$2,$3)",
       [pending.google_subject, customer.id, pending.email],
     );
+  const current = (await client.query("SELECT email,email_verified_at FROM customers WHERE id=$1 FOR UPDATE", [customer.id])).rows[0];
+  if (current?.email === pending.email && !current.email_verified_at)
+    await markEmailVerified(client, customer.id);
   await audit(client, customer, "google_linked", "authentication", customer.id);
   res.clearCookie(pendingCookie(), linkCookieOptions());
   return true;
@@ -192,6 +196,14 @@ googleAuth.post("/start", startLimit, async (req, res) => {
     await transaction((db) =>
       validateLegal("registration", null, req.body.legal, db),
     );
+  if (req.body.referral && !inviteCode(req.body.referral)) fail(422, "Dəvət kodu etibarlı deyil.");
+  if (req.body.mode === "register" && req.body.referral) {
+    if (!(await rewardConfig()).settings.referrals) fail(409, "Dəvət proqramı hazırda aktiv deyil.");
+    if (!(await pool.query(`
+      SELECT 1 FROM reward_invite_codes w JOIN customers c ON c.id=w.customer_id
+      WHERE w.code=$1 AND c.active
+    `, [inviteCode(req.body.referral)])).rowCount) fail(422, "Dəvət kodu etibarlı deyil.");
+  }
   const state = random(),
     browser = random(),
     nonce = random();
@@ -287,6 +299,7 @@ googleAuth.get("/callback", async (req, res) => {
       ).rows[0];
       if (linked) {
         if (!linked.active) return { error: "blocked" };
+        if (linked.email === profile.email && !linked.email_verified_at) await markEmailVerified(db, linked.id);
         await createSession(db, res, "customer", linked.id);
         await audit(db, linked, "login_google", "authentication", linked.id);
         return { registered: false };
@@ -323,7 +336,7 @@ googleAuth.get("/callback", async (req, res) => {
       if (!flow.terms_accepted) return { error: "terms_required" };
       const customer = (
         await db.query(
-          "INSERT INTO customers(name,email,password_hash,avatar) VALUES($1,$2,NULL,$3) RETURNING id,name",
+          "INSERT INTO customers(name,email,password_hash,avatar,email_verified_at) VALUES($1,$2,NULL,$3,now()) RETURNING id,name",
           [profile.name, profile.email, profile.avatar],
         )
       ).rows[0];
@@ -348,8 +361,13 @@ googleAuth.get("/callback", async (req, res) => {
             `registration:${customer.id}`,
           ],
         );
+      try {
+        await attributeReferral(db, customer.id, flow.reward_invite);
+      } catch (error) {
+        if (error instanceof HttpError && [409, 422].includes(error.status)) error.code = "REFERRAL_INVALID";
+        throw error;
+      }
       await createSession(db, res, "customer", customer.id);
-      await attributeReferral(db, customer.id, flow.reward_invite, true);
       await audit(
         db,
         customer,
@@ -371,9 +389,8 @@ googleAuth.get("/callback", async (req, res) => {
     return res.redirect(
       303,
       frontUrl(
-        error instanceof HttpError && error.status === 409
-          ? "conflict"
-          : "failed",
+        error.code === "REFERRAL_INVALID" ? "referral_invalid"
+          : error instanceof HttpError && error.status === 409 ? "conflict" : "failed",
         flow.next_path,
       ),
     );
