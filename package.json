@@ -17,6 +17,7 @@
     "backup": "node scripts/backup.js",
     "restore": "node scripts/restore.js",
     "build:frontend": "node scripts/build-frontend.mjs",
+    "build:admin": "node scripts/build-admin.mjs",
     "prerender": "node scripts/prerender.mjs",
     "restore:drill": "node scripts/restore-drill.mjs"
   },

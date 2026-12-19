@@ -11,9 +11,10 @@ import { config } from "./config.js";
 import { pool, transaction, audit, fail } from "./db.js";
 import {
   adminMfaState,
+  adminSessionCookie,
+  adminTokenHash,
   adminMfaGuard,
   random,
-  hash,
   hmac,
   equal,
   passwordHash,
@@ -158,7 +159,7 @@ auth.post("/admin/login", limit, async (req, res) => {
     const challenge = random();
     await pool.query(
       "INSERT INTO auth_challenges(token_hash,admin_id,expires_at) VALUES($1,$2,now()+interval '5 minutes')",
-      [hash(challenge), admin.id],
+      [adminTokenHash(req, challenge), admin.id],
     );
     return res.json({ mfaRequired: true, challenge });
   }
@@ -188,7 +189,7 @@ auth.post("/admin/mfa-login", limit, async (req, res) => {
     const challenge = (
       await client.query(
         "SELECT * FROM auth_challenges WHERE token_hash=$1 AND expires_at>now() FOR UPDATE",
-        [hash(req.body.challenge)],
+        [adminTokenHash(req, req.body.challenge)],
       )
     ).rows[0];
     if (!challenge || challenge.attempts >= 5) return;
@@ -261,11 +262,11 @@ auth.post("/admin/mfa/enable", adminOnly, limit, async (req, res) => {
     await audit(client, admin, "mfa_enabled", "authentication", admin.id);
     await client.query(
       "DELETE FROM sessions WHERE admin_id=$1 AND token_hash<>$2",
-      [admin.id, hash(req.cookies.dg_admin)],
+      [admin.id, adminTokenHash(req, req.cookies[adminSessionCookie(req)])],
     );
     await client.query(
       "UPDATE sessions SET mfa_verified=true WHERE admin_id=$1 AND token_hash=$2",
-      [admin.id, hash(req.cookies.dg_admin)],
+      [admin.id, adminTokenHash(req, req.cookies[adminSessionCookie(req)])],
     );
   });
   res.json({ ok: true, recoveryCodes: codes });
@@ -289,7 +290,7 @@ auth.post("/admin/mfa/disable", adminOnly, limit, async (req, res) => {
     );
     await client.query(
       "DELETE FROM sessions WHERE admin_id=$1 AND token_hash<>$2",
-      [admin.id, hash(req.cookies.dg_admin)],
+      [admin.id, adminTokenHash(req, req.cookies[adminSessionCookie(req)])],
     );
     await audit(client, admin, "mfa_disabled", "authentication", admin.id);
   });
@@ -307,7 +308,7 @@ auth.post("/admin/password", adminOnly, limit, async (req, res) => {
     );
     await client.query(
       "DELETE FROM sessions WHERE admin_id=$1 AND token_hash<>$2",
-      [req.admin.id, hash(req.cookies.dg_admin)],
+      [req.admin.id, adminTokenHash(req, req.cookies[adminSessionCookie(req)])],
     );
     await audit(
       client,

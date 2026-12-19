@@ -8,7 +8,7 @@ import { closeServer } from "./shutdown.js";
 checkConfig();
 await pool.query("SELECT 1");
 const server = createApp().listen(config.port, config.host, () =>
-  console.log(`Digione.az: ${config.origin} · Admin: ${config.origin}/admin`),
+  console.log(`Digione.az: ${config.origin}`),
 );
 const realtime = await attachSupportRealtime(server);
 server.requestTimeout = 30000;

@@ -6,7 +6,6 @@ import { renderSeo, categorySlug, sitemap, robots } from "./seo.js";
 import { observeRequest } from "./operations.js";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
-import { rateLimit } from "express-rate-limit";
 import crypto from "node:crypto";
 import path from "node:path";
 import { config, frontendRoot, uploadsRoot, trustedOrigins } from "./config.js";
@@ -31,6 +30,7 @@ import { support, chat } from "./support.js";
 import { streamer } from "./streamer.js";
 import {maintenancePublic,maintenanceGuard,maintenancePolicy} from './developer-access.js';
 import { recordAdminSecurityEvent, trustedProxy, trustedProxyAddresses } from "./admin-security.js";
+import { adminHostBoundary, adminSiteRouter, apiLimit } from "./admin-site.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
@@ -48,9 +48,11 @@ export function createApp() {
   const trustedProxies = trustedProxyAddresses();
   if (trustedProxies.length)
     app.set("trust proxy", (address, index) => trustedProxy(address, index, trustedProxies));
+  app.use(adminHostBoundary);
   app.use((req, res, next) => {
     req.requestId = crypto.randomUUID();
     res.set("X-Request-ID", req.requestId);
+    if (req.adminSite) return next();
     const hostnames = [...trustedOrigins()].map(
       (origin) => new URL(origin).hostname,
     );
@@ -64,8 +66,9 @@ export function createApp() {
       return res.status(421).json({ error: "Sorğunun ünvanı etibarlı deyil." });
     next();
   });
-  app.use(cors);
+  app.use((req, res, next) => req.adminSite ? next() : cors(req, res, next));
   app.use((req, res, next) => {
+    if (req.adminSite) return next();
     const isolated =
       config.supportOrigin !== config.origin &&
       config.supportOrigin !== config.apiOrigin &&
@@ -110,6 +113,8 @@ export function createApp() {
       hsts: config.production ? undefined : false,
     }),
   );
+  const privateAdmin = adminSiteRouter();
+  app.use((req, res, next) => req.adminSite ? privateAdmin(req, res, next) : next());
   app.use(
     compression({
       threshold: 1024,
@@ -141,7 +146,7 @@ export function createApp() {
     }),
   );
   app.use(
-    "/admin/assets",
+    ["/admin/assets", "/ui"],
     express.static(path.join(frontendRoot, "admin/assets"), {
       dotfiles: "deny",
       maxAge: 0,
@@ -189,15 +194,7 @@ export function createApp() {
       res.set("Cache-Control", "no-store");
       next();
     },
-    rateLimit({
-      windowMs: 60000,
-      limit: 600,
-      standardHeaders: "draft-8",
-      legacyHeaders: false,
-      message: {
-        error: "Sorğu limiti keçildi. Bir az sonra yenidən cəhd edin.",
-      },
-    }),
+    apiLimit(),
     csrf,
   );
   app.use('/api/maintenance',maintenancePublic);

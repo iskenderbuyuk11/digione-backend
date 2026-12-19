@@ -44,7 +44,6 @@ let originalBytes = 0,
 for (const entry of [
   "assets",
   "pages",
-  "admin",
   "support",
   "streamer",
   "index.html",

@@ -1,6 +1,7 @@
 import "../env.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validAdminHostname } from "./admin-hostname.js";
 
 export const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -27,6 +28,8 @@ export const config = {
   origin: process.env.APP_ORIGIN || "http://127.0.0.1:4173",
   apiOrigin:
     process.env.API_ORIGIN || process.env.APP_ORIGIN || "http://127.0.0.1:4173",
+  adminHostname: process.env.ADMIN_HOSTNAME || "",
+  adminFrontendDir: path.resolve(root, process.env.ADMIN_FRONTEND_DIR || ".runtime/release/admin"),
   supportOrigin:
     process.env.SUPPORT_ORIGIN ||
     process.env.APP_ORIGIN ||
@@ -57,6 +60,8 @@ export function uploadUrl(value) {
   return config.apiOrigin === config.origin ? upload : new URL(upload, config.apiOrigin).href;
 }
 export function checkConfig() {
+  if (config.adminHostname && !validAdminHostname(config.adminHostname))
+    throw new Error("ADMIN_HOSTNAME etibarlı deyil.");
   for (const value of [
     config.origin,
     config.apiOrigin,

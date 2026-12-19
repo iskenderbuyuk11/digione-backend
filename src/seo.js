@@ -420,7 +420,7 @@ export function robots() {
     "User-agent: *\n" +
     [
       "/api/",
-      "/admin",
+      ...(config.adminHostname ? [] : ["/admin"]),
       "/support-admin",
       "/profile",
       "/profil",

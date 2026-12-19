@@ -7,6 +7,10 @@ if [[ $EUID -ne 0 ]]; then
     echo 'Bu əmri serverdə root istifadəçisi ilə işlədin.' >&2
     exit 1
 fi
+if grep -Eq '^ADMIN_HOSTNAME=.+' /srv/digione/backend/.env; then
+    echo 'Bu köhnə buraxılış ayrıca admin hostu ilə uyğun deyil.' >&2
+    exit 1
+fi
 for command in git rsync tar curl node systemctl flock; do
     command -v "$command" >/dev/null || { echo "Əmr tapılmadı: $command" >&2; exit 1; }
 done

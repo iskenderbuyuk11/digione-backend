@@ -60,36 +60,48 @@ const cookieOptions = {
   sameSite: "lax",
   path: "/",
 };
+const adminCsrfCookie = "__Host-dg_admin_csrf";
+export const adminSessionCookie = (req) =>
+  req.adminSite ? "__Host-dg_admin" : "dg_admin";
+export const adminTokenHash = (req, value) =>
+  hash(req.adminSite ? `admin:${config.adminHostname}:${value}` : value);
+const csrfSignature = (req, payload) =>
+  hmac(req.adminSite ? `admin-csrf:${config.adminHostname}:${payload}` : payload);
+
 export function csrfToken(req, res) {
-  let token = req.cookies?.dg_csrf;
-  if (!verifyCsrf(token)) {
+  const name = req.adminSite ? adminCsrfCookie : "dg_csrf";
+  let token = req.cookies?.[name];
+  if (!verifyCsrf(req, token)) {
     const payload = `${Date.now()}.${random()}`;
-    token = `${payload}.${hmac(payload)}`;
-    res.cookie("dg_csrf", token, {
+    token = `${payload}.${csrfSignature(req, payload)}`;
+    res.cookie(name, token, {
       ...cookieOptions,
+      secure: req.adminSite || cookieOptions.secure,
       sameSite: "strict",
       maxAge: 7200000,
     });
   }
   return token;
 }
-function verifyCsrf(token) {
+function verifyCsrf(req, token) {
   if (typeof token !== "string") return false;
   const parts = token.split(".");
   return (
     parts.length === 3 &&
     Date.now() - Number(parts[0]) < 7200000 &&
     Date.now() >= Number(parts[0]) &&
-    equal(parts[2], hmac(`${parts[0]}.${parts[1]}`))
+    equal(parts[2], csrfSignature(req, `${parts[0]}.${parts[1]}`))
   );
 }
 export function csrf(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   if (req.path === "/payments/webhook") return next();
-  if (req.get("origin") && !trustedOrigins().has(req.get("origin")))
+  const origin = req.get("origin");
+  if (req.adminSite ? origin !== "https://" + config.adminHostname :
+      origin && !trustedOrigins().has(origin))
     return next(new HttpError(403, "Sorğunun mənbəyi etibarlı deyil."));
   const token = req.get("x-csrf-token");
-  if (!verifyCsrf(token) || !equal(token, req.cookies.dg_csrf))
+  if (!verifyCsrf(req, token) || !equal(token, req.cookies[req.adminSite ? adminCsrfCookie : "dg_csrf"]))
     return res.status(403).json({
       error: "Sessiya yoxlamasının vaxtı bitib. Yenidən yoxlayın.",
       code: "CSRF_INVALID",
@@ -98,13 +110,14 @@ export function csrf(req, res, next) {
 }
 export async function identities(req, res, next) {
   for (const kind of ["admin", "customer"]) {
-    const token = req.cookies[`dg_${kind}`];
+    if (kind === "admin" ? req.adminAllowed === false : req.adminSite) continue;
+    const token = req.cookies[kind === "admin" ? adminSessionCookie(req) : "dg_customer"];
     if (!token || token.length !== 64) continue;
     const query =
       kind === "admin"
         ? `SELECT a.id,a.name,a.email,a.role_id,a.avatar,s.mfa_verified,(a.mfa_secret IS NOT NULL) AS mfa_enabled,r.name AS role_name,r.permissions FROM sessions s JOIN administrators a ON a.id=s.admin_id JOIN roles r ON r.id=a.role_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active AND NOT a.support_only`
         : `SELECT c.id,c.name,c.email,c.phone,c.avatar,c.created_at,c.email_verified_at FROM sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=$1 AND s.expires_at>now() AND c.active`;
-    const result = await pool.query(query, [hash(token)]);
+    const result = await pool.query(query, [kind === "admin" ? adminTokenHash(req, token) : hash(token)]);
     req[kind] = result.rows[0] || null;
     if (kind === "customer" && req.customer)
       await pool.query(
@@ -130,20 +143,26 @@ export async function createSession(
   const days = kind === "admin" ? 1 / 3 : remember ? 14 : 1;
   await client.query(
     `INSERT INTO sessions(token_hash,${kind === "admin" ? "admin_id" : "customer_id"},expires_at,mfa_verified) VALUES($1,$2,now()+$3*interval '1 day',$4)`,
-    [hash(token), id, days, kind === "admin" && mfaVerified],
+    [kind === "admin" ? adminTokenHash(res.req, token) : hash(token), id, days, kind === "admin" && mfaVerified],
   );
-  res.cookie(`dg_${kind}`, token, {
+  const privateAdmin = kind === "admin" && res.req.adminSite;
+  res.cookie(kind === "admin" ? adminSessionCookie(res.req) : "dg_customer", token, {
     ...cookieOptions,
+    ...(privateAdmin ? { secure: true, sameSite: "strict" } : {}),
     ...(kind === "admin" || remember ? { maxAge: days * 86400000 } : {}),
   });
   return token;
 }
 export async function logout(req, res, kind) {
-  if (req.cookies[`dg_${kind}`])
+  const name = kind === "admin" ? adminSessionCookie(req) : "dg_customer";
+  if (req.cookies[name])
     await pool.query("DELETE FROM sessions WHERE token_hash=$1", [
-      hash(req.cookies[`dg_${kind}`]),
+      kind === "admin" ? adminTokenHash(req, req.cookies[name]) : hash(req.cookies[name]),
     ]);
-  res.clearCookie(`dg_${kind}`, cookieOptions);
+  res.clearCookie(name, {
+    ...cookieOptions,
+    ...(kind === "admin" && req.adminSite ? { secure: true, sameSite: "strict" } : {}),
+  });
 }
 export function adminMfaState(actor) {
   if (!actor || !config.production || (actor.mfa_enabled && actor.mfa_verified))
