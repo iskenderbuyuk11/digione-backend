@@ -47,6 +47,7 @@ import { isMp3 } from "./audio.js";
 import { developerAdmin } from "./developer-access.js";
 import { adminSecurityRouter } from "./admin-security.js";
 import { insights } from "./admin-insights.js";
+import { lockStaffActor, staffAdmin } from "./staff-admin.js";
 export const admin = Router();
 admin.use((req, res, next) =>
   req.admin
@@ -57,6 +58,7 @@ admin.use(adminMfaGuard);
 admin.use("/developer-access", developerAdmin);
 admin.use("/security-history", adminSecurityRouter());
 admin.use("/support-operators", supportManagement);
+admin.use(staffAdmin);
 admin.use("/wheel", wheelAdmin);
 admin.use("/rewards", rewardAdmin);
 admin.use("/legal", legalAdmin);
@@ -80,7 +82,7 @@ admin.get("/meta", async (req, res) =>
         "SELECT id,data->>'name' AS name,data->>'parentId' AS \"parentId\" FROM entities WHERE collection='categories' AND deleted_at IS NULL ORDER BY position",
       )
     ).rows,
-    products: (
+    products: req.query.products === "omit" ? [] : (
       await pool.query(
         "SELECT id,data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL ORDER BY position",
       )
@@ -92,6 +94,25 @@ admin.get("/meta", async (req, res) =>
     user: req.admin,
   }),
 );
+admin.get("/product-options", async (req, res) => {
+  if (!["discounts", "coupons"].some((id) => can(req.admin, id)))
+    fail(403, "Məhsul seçimi üçün səlahiyyətiniz yoxdur.");
+  const select = "SELECT id, data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL";
+  if (req.query.ids !== undefined) {
+    const ids = Array.isArray(req.query.ids) ? req.query.ids : [req.query.ids];
+    if (ids.length > 100 || ids.some((id) => typeof id !== "string" || id.length > 200))
+      fail(422, "Məhsul seçimlərini yoxlayın.");
+    return res.json({ items: (await pool.query(select + " AND id=ANY($1::text[])", [ids])).rows });
+  }
+  const q = text(req.query.q).trim();
+  const { page } = paging(req);
+  const limit = 20;
+  const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
+  const { rows } = q
+    ? await pool.query(select + " AND admin_search_text(data->>'name') LIKE admin_search_text($3) ORDER BY position,id LIMIT $1 OFFSET $2", [limit + 1, (page - 1) * limit, pattern])
+    : await pool.query(select + " ORDER BY position,id LIMIT $1 OFFSET $2", [limit + 1, (page - 1) * limit]);
+  res.json({ items: rows.slice(0, limit), nextPage: page < 100000 && rows.length > limit ? page + 1 : null });
+});
 admin.get("/search", async (req, res) => {
   const q = text(req.query.q).trim();
   if (q.length < 2) return res.json({ items: [] });
@@ -810,176 +831,6 @@ admin.get("/audit", requirePermission("audit"), async (req, res) => {
     limit,
   });
 });
-admin.get(
-  "/administrators",
-  requirePermission("administrators"),
-  async (req, res) => {
-    const { page, limit } = paging(req);
-    const result = await pool.query(
-      "SELECT a.id,a.name,a.email,a.avatar,a.active,a.role_id,r.name AS role_name,(mfa_secret IS NOT NULL) AS mfa_enabled,a.created_at,count(*) OVER() AS full_count FROM administrators a JOIN roles r ON r.id=a.role_id WHERE (a.name ILIKE $3 OR a.email ILIKE $3 OR r.name ILIKE $3) ORDER BY a.created_at LIMIT $1 OFFSET $2",
-      [limit, (page - 1) * limit, `%${text(req.query.q)}%`],
-    );
-    res.json({
-      items: result.rows,
-      total: Number(result.rows[0]?.full_count || 0),
-      page,
-      limit,
-    });
-  },
-);
-admin.post(
-  "/administrators",
-  requirePermission("administrators", "create"),
-  async (req, res) => {
-    if (
-      !passwordValid(req.body.password) ||
-      !/^\S+@\S+\.\S+$/.test(req.body.email || "") ||
-      String(req.body.name || "").trim().length < 3
-    )
-      fail(422, "Ad, e-poçt və ən azı 14 simvolluq şifrə tələb olunur.");
-    if (
-      req.body.role_id === "super_admin" &&
-      req.admin.role_id !== "super_admin"
-    )
-      fail(403, "Super Admin səlahiyyəti tələb olunur.");
-    const password = await passwordHash(req.body.password);
-    const row = await transaction(async (client) => {
-      const r = (
-        await client.query(
-          "INSERT INTO administrators(name,email,password_hash,role_id) VALUES($1,$2,$3,$4) RETURNING id",
-          [
-            req.body.name.trim().slice(0, 120),
-            req.body.email.trim().toLowerCase(),
-            password,
-            req.body.role_id,
-          ],
-        )
-      ).rows[0];
-      await audit(client, req.admin, "created", "administrators", r.id, {
-        role: req.body.role_id,
-      });
-      return r;
-    });
-    res.status(201).json(row);
-  },
-);
-admin.patch(
-  "/administrators/:id",
-  requirePermission("administrators", "update"),
-  async (req, res) => {
-    await transaction(async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(891075)");
-      const target = (
-        await client.query(
-          "SELECT * FROM administrators WHERE id=$1 FOR UPDATE",
-          [req.params.id],
-        )
-      ).rows[0];
-      if (!target) fail(404, "Administrator tapılmadı.");
-      const role = req.body.role_id || target.role_id;
-      const active =
-        typeof req.body.active === "boolean" ? req.body.active : target.active;
-      if (
-        (target.role_id === "super_admin" || role === "super_admin") &&
-        req.admin.role_id !== "super_admin"
-      )
-        fail(403, "Super Admin səlahiyyəti tələb olunur.");
-      if (
-        target.role_id === "super_admin" &&
-        (!active || role !== "super_admin") &&
-        Number(
-          (
-            await client.query(
-              "SELECT count(*) FROM administrators WHERE active AND role_id='super_admin'",
-            )
-          ).rows[0].count,
-        ) <= 1
-      )
-        fail(409, "Son aktiv Super Admin deaktiv edilə bilməz.");
-      await client.query(
-        "UPDATE administrators SET name=$2,role_id=$3,active=$4,updated_at=now() WHERE id=$1",
-        [
-          target.id,
-          String(req.body.name || target.name).slice(0, 120),
-          role,
-          active,
-        ],
-      );
-      await client.query(
-        "DELETE FROM sessions WHERE admin_id=$1 AND token_hash<>$2",
-        [target.id, ""],
-      );
-      await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [
-        target.id,
-      ]);
-      await client.query(
-        "DELETE FROM support_google_states WHERE admin_id=$1",
-        [target.id],
-      );
-      await audit(client, req.admin, "updated", "administrators", target.id, {
-        role,
-        active,
-      });
-    });
-    res.json({ ok: true });
-  },
-);
-admin.delete(
-  "/administrators/:id",
-  requirePermission("administrators", "delete"),
-  async (req, res) => {
-    if (req.params.id === req.admin.id)
-      fail(409, "Öz hesabınızı silə bilməzsiniz.");
-    await transaction(async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(891075)");
-      const target = (
-        await client.query(
-          "SELECT role_id,active FROM administrators WHERE id=$1 FOR UPDATE",
-          [req.params.id],
-        )
-      ).rows[0];
-      if (!target) fail(404, "Administrator tapılmadı.");
-      if (
-        target.role_id === "super_admin" &&
-        req.admin.role_id !== "super_admin"
-      )
-        fail(403, "Super Admin səlahiyyəti tələb olunur.");
-      if (
-        target.role_id === "super_admin" &&
-        target.active &&
-        Number(
-          (
-            await client.query(
-              "SELECT count(*) FROM administrators WHERE active AND role_id='super_admin'",
-            )
-          ).rows[0].count,
-        ) <= 1
-      )
-        fail(409, "Son Super Admin silinə bilməz.");
-      await client.query("UPDATE administrators SET active=false WHERE id=$1", [
-        req.params.id,
-      ]);
-      await client.query("DELETE FROM sessions WHERE admin_id=$1", [
-        req.params.id,
-      ]);
-      await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [
-        req.params.id,
-      ]);
-      await client.query(
-        "DELETE FROM support_google_states WHERE admin_id=$1",
-        [req.params.id],
-      );
-      await audit(
-        client,
-        req.admin,
-        "deactivated",
-        "administrators",
-        req.params.id,
-      );
-    });
-    res.json({ ok: true });
-  },
-);
 admin.get("/roles", requirePermission("administrators"), async (req, res) =>
   res.json({
     items: (
@@ -1004,13 +855,17 @@ admin.put(
         !moduleMap.has(key) ||
         !Array.isArray(values) ||
         values.some(
-          (v) => !["read", "create", "update", "delete", "reveal"].includes(v),
+          (v) => !["read", "create", "update", "delete", "reveal", "publish"].includes(v),
         )
       )
         fail(422, "Səlahiyyət siyahısı etibarlı deyil.");
       permissions[key] = [...new Set(values)];
     }
     await transaction(async (client) => {
+      const actor = await lockStaffActor(client, req, "update");
+      if (actor.role_id !== "super_admin") fail(403, "Rolları yalnız Super Admin dəyişə bilər.");
+      const role = (await client.query("SELECT protected FROM roles WHERE id=$1", [req.params.id])).rows[0];
+      if (role?.protected) fail(422, "Qorunan rol dəyişdirilə bilməz.");
       await client.query(
         "INSERT INTO roles(id,name,permissions) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET name=$2,permissions=$3",
         [

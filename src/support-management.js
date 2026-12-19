@@ -2,6 +2,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { pool, transaction, audit, fail } from "./db.js";
 import { passwordHash, passwordValid } from "./security.js";
+import { supportRoleIds } from "./modules.js";
+import { lockStaffActor } from "./staff-admin.js";
 export const supportManagement = Router();
 supportManagement.use((req, res, next) =>
   req.admin?.role_id === "super_admin"
@@ -20,7 +22,22 @@ const fields = z.object({
     .max(2048)
     .refine((s) => !s || /^\/uploads\/[a-zA-Z0-9_.-]+$/.test(s)),
   password: z.string().max(128).optional(),
+  role_id: z.enum(supportRoleIds).optional(),
 });
+async function lockSupportManager(client, req, action) {
+  const actor = await lockStaffActor(client, req, action);
+  if (actor.role_id !== "super_admin")
+    fail(403, "Yalnız Super Admin idarə edə bilər.");
+  return actor;
+}
+
+async function revokeSupportAccess(client, id) {
+  await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [id]);
+  await client.query("DELETE FROM support_google_states WHERE admin_id=$1", [
+    id,
+  ]);
+  await client.query("DELETE FROM sessions WHERE admin_id=$1", [id]);
+}
 supportManagement.get("/", async (req, res) => {
   const rows = (
     await pool.query(
@@ -40,6 +57,11 @@ async function save(req, res) {
     fail(422, "Ən azı 14 simvolluq təhlükəsiz ilkin şifrə daxil edin.");
   const encrypted = v.password ? await passwordHash(v.password) : null;
   const id = await transaction(async (client) => {
+    const actor = await lockSupportManager(
+      client,
+      req,
+      req.params.id ? "update" : "create",
+    );
     let id = req.params.id;
     if (id) {
       const old = (
@@ -50,25 +72,36 @@ async function save(req, res) {
       ).rows[0];
       if (!old) fail(404, "Operator tapılmadı.");
       await client.query(
-        "UPDATE administrators SET name=$2,email=$3,avatar=$4,active=$5,password_hash=coalesce($6,password_hash),google_subject=CASE WHEN email=$3 THEN google_subject ELSE NULL END,updated_at=now() WHERE id=$1",
-        [id, v.name, v.email, v.avatar || null, v.active, encrypted],
+        "UPDATE administrators SET name=$2,email=$3,avatar=$4,active=$5,password_hash=coalesce($6,password_hash),google_subject=CASE WHEN email=$3 THEN google_subject ELSE NULL END,role_id=coalesce($7,role_id),updated_at=now() WHERE id=$1",
+        [
+          id,
+          v.name,
+          v.email,
+          v.avatar || null,
+          v.active,
+          encrypted,
+          v.role_id ?? null,
+        ],
       );
     } else {
       id = (
         await client.query(
-          "INSERT INTO administrators(name,email,password_hash,role_id,avatar,active,support_only) VALUES($1,$2,$3,'support_operator',$4,$5,true) RETURNING id",
-          [v.name, v.email, encrypted, v.avatar || null, v.active],
+          "INSERT INTO administrators(name,email,password_hash,role_id,avatar,active,support_only) VALUES($1,$2,$3,$4,$5,$6,true) RETURNING id",
+          [
+            v.name,
+            v.email,
+            encrypted,
+            v.role_id ?? "support_operator",
+            v.avatar || null,
+            v.active,
+          ],
         )
       ).rows[0].id;
     }
-    await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [id]);
-    await client.query("DELETE FROM support_google_states WHERE admin_id=$1", [
-      id,
-    ]);
-    await client.query("DELETE FROM sessions WHERE admin_id=$1", [id]);
+    await revokeSupportAccess(client, id);
     await audit(
       client,
-      req.admin,
+      actor,
       "support_operator_saved",
       "support-operators",
       id,
@@ -79,29 +112,36 @@ async function save(req, res) {
 }
 supportManagement.post("/", save);
 supportManagement.put("/:id", save);
+supportManagement.patch("/:id", async (req, res) => {
+  if (!z.uuid().safeParse(req.params.id).success)
+    fail(404, "Operator tapılmadı.");
+  if (typeof req.body.active !== "boolean")
+    fail(422, "Hesabın statusunu seçin.");
+  await transaction(async (client) => {
+    const actor = await lockSupportManager(client, req, "update");
+    const id = req.params.id;
+    const row = await client.query(
+      "UPDATE administrators SET active=$2,updated_at=now() WHERE id=$1 AND support_only AND deleted_at IS NULL RETURNING id",
+      [id, req.body.active],
+    );
+    if (!row.rowCount) fail(404, "Operator tapılmadı.");
+    await revokeSupportAccess(client, id);
+    await audit(client, actor, "updated", "support-operators", id, {
+      active: req.body.active,
+    });
+  });
+  res.json({ ok: true });
+});
 supportManagement.delete("/:id", async (req, res) => {
   await transaction(async (client) => {
+    const actor = await lockSupportManager(client, req, "delete");
     const row = await client.query(
       "UPDATE administrators SET active=false,deleted_at=now(),updated_at=now() WHERE id=$1 AND support_only AND deleted_at IS NULL RETURNING id",
       [req.params.id],
     );
     if (!row.rowCount) fail(404, "Operator tapılmadı.");
-    await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [
-      req.params.id,
-    ]);
-    await client.query("DELETE FROM support_google_states WHERE admin_id=$1", [
-      req.params.id,
-    ]);
-    await client.query("DELETE FROM sessions WHERE admin_id=$1", [
-      req.params.id,
-    ]);
-    await audit(
-      client,
-      req.admin,
-      "deleted",
-      "support-operators",
-      req.params.id,
-    );
+    await revokeSupportAccess(client, req.params.id);
+    await audit(client, actor, "deleted", "support-operators", req.params.id);
   });
   res.json({ ok: true });
 });

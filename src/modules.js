@@ -373,7 +373,7 @@ export const modules = [
   ),
   definition(
     "sandbox-payments",
-    "Test ödənişləri",
+    "Demo ödənişlər",
     "wallet-cards",
     "Maliyyə",
     { special: true, readonly: true, superOnly: true },
@@ -485,6 +485,7 @@ export const modules = [
   ),
 ];
 export const moduleMap = new Map(modules.map((m) => [m.id, m]));
+export const supportRoleIds = ["support_operator", "support_agent"];
 export const actions = ["read", "create", "update", "delete", "publish"];
 export const can = (actor, module, action = "read") =>
   !!actor &&
