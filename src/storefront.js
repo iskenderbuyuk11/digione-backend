@@ -37,6 +37,7 @@ import {
 import { mailReady, sendMail } from "./mail.js";
 import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
+import { loyaltyFor } from "./loyalty.js";
 import { googleReady } from "./google-auth.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -479,6 +480,7 @@ store.post("/games/pubg/player", playerLookupLimit, async (req, res) => {
 });
 store.get("/customer/overview", customerOnly, async (req, res) =>
   res.json({
+    loyalty: await loyaltyFor(req.customer.id),
     walletBalanceCents: await walletBalance(req.customer.id),
     unreadNotifications: Number(
       (
@@ -578,6 +580,7 @@ store.get("/customer/summary", customerOnly, async (req, res) => {
   const settings = await getConfig("settings");
   res.json({
     customer,
+    loyalty: await loyaltyFor(customer.id),
     stats: {
       orderCount: Number(
         (

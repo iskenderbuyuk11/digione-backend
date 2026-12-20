@@ -25,7 +25,7 @@ const fields = {
     f("categoryId", "Kateqoriya", "categories", { required: true }),
     selector(
       "playerIdRequirement",
-      "PUBG oyunçu ID-si tələbi",
+      "Oyunçu ID-si tələbi",
       ["auto", "required", "none"],
       { default: "auto" },
     ),
@@ -92,7 +92,7 @@ const fields = {
     f("seoDescription", "SEO açıqlaması", "textarea"),
     f("logo", "Loqo", "image"),
     image,
-    selector("game", "Oyun inteqrasiyası", ["", "pubg-mobile"], {
+    selector("game", "Oyun inteqrasiyası", ["", "pubg-mobile", "free-fire", "mobile-legends", "genshin-impact"], {
       default: "",
     }),
     f("showSection", "Ana səhifədə ayrıca bölmə", "boolean"),
@@ -339,6 +339,11 @@ const fields = {
       default: 30,
     }),
     f("minimumSpend", "Minimum istifadə (xal)", "integer"),
+    ...[["standard", "Standart", 0], ["premium", "Premium", 100], ["elite", "Elite", 500], ["vip", "VIP", 1500]].flatMap(([id, title, limit]) => [
+      ...(id === "standard" ? [] : [f(id + "Threshold", title + " — minimum tamamlanmış alış (AZN)", "money", { default: limit })]),
+      f(id + "BonusPercent", title + " — əlavə alış bonusu (%)", "money", { default: 0 }),
+      f(id + "DiscountPercent", title + " — əlavə endirim (%)", "money", { default: 0 }),
+    ]),
   ],
 };
 fields.subcategories = [
@@ -881,6 +886,15 @@ export function validateEntity(collection, input, existing = {}) {
     (value.percent > 100 || value.maxSpendPercent > 100)
   )
     throw new HttpError(422, "Bonus faizi 0–100 aralığında olmalıdır.");
+  if (collection === "bonus") {
+    const thresholds = [value.premiumThreshold, value.eliteThreshold, value.vipThreshold].map(v => Math.round(v * 100));
+    if (!(thresholds[0] > 0 && thresholds[1] > thresholds[0] && thresholds[2] > thresholds[1]))
+      throw new HttpError(422, "Səviyyə limitləri müsbət və artan olmalıdır.");
+    for (const id of ["standard", "premium", "elite", "vip"])
+      for (const suffix of ["BonusPercent", "DiscountPercent"])
+        if (!Number.isFinite(value[id + suffix]) || value[id + suffix] < 0 || value[id + suffix] > 100)
+          throw new HttpError(422, "Səviyyə faizləri 0–100 aralığında olmalıdır.");
+  }
   if (collection === "mood" && (value.volume < 0 || value.volume > 100))
     throw new HttpError(422, "Səs səviyyəsi 0–100 aralığında olmalıdır.");
   if (collection === "home" && (value.count < 1 || value.count > 60))

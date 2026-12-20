@@ -2,7 +2,8 @@ import { recordLegal } from "./legal-core.js";
 import { pool, transaction, fail, audit, notification } from "./db.js";
 import { getConfig } from "./security.js";
 import { discountPrice } from "./commerce.js";
-import { categoryGame, categoryPlayerIdRequired, pubgAccount } from "./pubg.js";
+import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
+import { validateGameAccount } from "./game-profiles.js";
 
 export const demoTermsVersion = "2026-11-30";
 export async function demoAvailable() {
@@ -97,7 +98,8 @@ export async function createDemoOrder(customer, ownerHash, input) {
         previous.quantity !== input.quantity ||
         previous.unit_cents !== input.expectedUnitCents ||
         (previous.game_account.playerId || "") !==
-          String(input.playerId || "").trim()
+          String(input.playerId || "").trim() ||
+        (previous.game_account.serverId || "") !== String(input.serverId || "").trim()
       )
         fail(409, "Bu əməliyyat açarı başqa seçim üçün istifadə edilib.");
       return { order: demoReceipt(previous), replayed: true };
@@ -109,9 +111,10 @@ export async function createDemoOrder(customer, ownerHash, input) {
         "Məhsulun qiyməti dəyişib. Pəncərəni yenidən açaraq məbləği yoxlayın.",
       );
     const gameAccount = quote.requiresPlayerId
-      ? pubgAccount(
+      ? validateGameAccount(quote.game,
           {
             playerId: input.playerId,
+            serverId: input.serverId,
             verificationToken: input.verificationToken,
           },
           customer?.id || null,

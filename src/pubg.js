@@ -7,6 +7,8 @@ export const pubgLookupReady = () =>
   !!process.env.PUBG_LOOKUP_API_KEY;
 // Stored category metadata identifies ID top-ups; subscriptions and codes do not need an ID.
 export function pubgIdRequired(product, categories) {
+  if (["free-fire", "mobile-legends", "genshin-impact"].includes(product.game))
+    return product.playerIdRequirement === "required";
   if (product.game !== "pubg-mobile" || product.playerIdRequirement === "none")
     return false;
   if (product.playerIdRequirement === "required") return true;

@@ -19,6 +19,7 @@ import fs from "node:fs/promises";
 import multer from "multer";
 import sharp from "sharp";
 import { pool, transaction, audit, notification, fail } from "./db.js";
+import { lockLoyaltyPolicy, notifyPolicyUpgrades } from "./loyalty.js";
 import { uploadsRoot, config } from "./config.js";
 import {
   moduleMap,
@@ -1329,6 +1330,7 @@ admin.put("/:collection/:id", async (req, res) => {
   )
     fail(403, "Redaktə səlahiyyəti yoxdur.");
   await transaction(async (client) => {
+    if (collection === "bonus") await lockLoyaltyPolicy(client);
     if (catalogCollection(collection)) await catalogLock(client);
     if (["header", "settings"].includes(collection))
       await client.query("SELECT pg_advisory_xact_lock(891076)");
@@ -1383,6 +1385,7 @@ admin.put("/:collection/:id", async (req, res) => {
       "UPDATE entities SET data=$3,position=$4,version=version+1,updated_at=now() WHERE collection=$1 AND id=$2",
       [entityCollection(collection), row.id, value, value.order || 0],
     );
+    if (collection === "bonus") await notifyPolicyUpgrades(client, row.data, value);
     if (["header", "settings"].includes(collection)) {
       const branding = Object.fromEntries(
         ["name", "logo", "logoLight", "logoDark", "favicon"]

@@ -9,7 +9,9 @@ import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig, encrypt, decrypt, hmac } from "./security.js";
-import { categoryGame, categoryPlayerIdRequired, pubgAccount } from "./pubg.js";
+import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
+import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js";
+import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -206,7 +208,6 @@ async function prepareCart(customer, input, client, reserve = false) {
     );
     const game = await categoryGame(client, row.data.categoryId, category.data);
     const gameAccount =
-      game === "pubg-mobile" &&
       reserve &&
       (await categoryPlayerIdRequired(
         client,
@@ -214,7 +215,7 @@ async function prepareCart(customer, input, client, reserve = false) {
         category.data,
         row.data,
       ))
-        ? pubgAccount(input.gameAccount, customer.id)
+        ? validateGameAccount(game, input.gameAccounts?.[game] || (game === "pubg-mobile" ? input.gameAccount : null), customer.id)
         : {};
     const price = await discountPrice(
       { ...selected, id: row.id },
@@ -309,6 +310,10 @@ async function prepareCart(customer, input, client, reserve = false) {
     couponId = coupon.id;
   }
   const bonus = await getConfig("bonus", client);
+  const loyalty = await loyaltyFor(customer.id, client, bonus);
+  const margin = items.reduce((sum, p) => sum + Math.max(0, p.unit - p.costCents) * p.quantity, 0);
+  const loyaltyDiscount = loyaltyReduction(subtotal, margin, reduction, loyalty.discountPercent);
+  reduction += loyaltyDiscount;
   const spent = Number(input.bonus || 0);
   if (!Number.isSafeInteger(spent) || spent < 0)
     fail(422, "Bonus miqdarı yanlışdır.");
@@ -323,10 +328,6 @@ async function prepareCart(customer, input, client, reserve = false) {
         ))
   )
     fail(422, "Bonus istifadəsi limitə və ya balansa uyğun deyil.");
-  const margin = items.reduce(
-    (sum, p) => sum + Math.max(0, p.unit - p.costCents) * p.quantity,
-    0,
-  );
   if (reduction + spent > margin)
     fail(422, "Endirim və bonus məhsulların icazə verilən həddini aşır.");
   const total = subtotal - reduction - spent;
@@ -338,6 +339,8 @@ async function prepareCart(customer, input, client, reserve = false) {
     spent,
     total,
     couponId,
+    loyaltyDiscount,
+    loyaltyBonusPercent: loyalty.bonusPercent,
     bonusCap: Math.max(0, margin - reduction - spent),
   };
 }
@@ -359,6 +362,7 @@ export async function quoteOrder(
       })),
       subtotalCents: q.subtotal,
       discountCents: q.reduction,
+      loyaltyDiscountCents: q.loyaltyDiscount,
       bonusSpent: q.spent,
       totalCents: q.total,
       currency: "AZN",
@@ -417,7 +421,7 @@ export async function createOrder(customer, input) {
           .trim()
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
-        playerId: input.gameAccount?.playerId || "",
+        ...gameAccountFingerprint(input),
       }),
     )
     .digest("hex");
@@ -446,11 +450,11 @@ export async function createOrder(customer, input) {
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
       return previous;
     }
-    const { items, subtotal, reduction, spent, total, couponId, bonusCap } =
+    const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent } =
       await prepareCart(customer, input, client, true);
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *",
         [
           customer.id,
           subtotal,
@@ -462,6 +466,8 @@ export async function createOrder(customer, input) {
           settings.manualPayments ? "manual" : "webhook",
           bonusCap,
           requestHash,
+          loyaltyDiscount,
+          loyaltyBonusPercent,
         ],
       )
     ).rows[0];
@@ -594,7 +600,7 @@ export async function createSandboxPayment(customer, input) {
           .trim()
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
-        playerId: input.gameAccount?.playerId || "",
+        ...gameAccountFingerprint(input),
       }),
     )
     .digest("hex");
@@ -732,6 +738,9 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
         [code.id, orderId],
       );
   }
+  await lockLoyalty(client, order.customer_id);
+  const bonus = await getConfig("bonus", client);
+  const beforeLevel = await loyaltyFor(order.customer_id, client, bonus);
   await client.query(
     "UPDATE orders SET status='completed',note=CASE WHEN $2='' THEN note ELSE $2 END,completed_at=now(),updated_at=now() WHERE id=$1",
     [orderId, manualNote.slice(0, 8000)],
@@ -744,11 +753,11 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
       manualNote || "Ödəniş təsdiqindən sonra avtomatik çatdırıldı",
     ],
   );
-  const bonus = await getConfig("bonus", client);
   if (bonus.active) {
     const requestedAmount =
       items.reduce((s, i) => s + i.quantity * i.bonus_per_unit, 0) +
       Math.round((order.total_cents * Number(bonus.percent || 0)) / 100) +
+      Math.round((order.total_cents * Number(order.loyalty_bonus_percent || 0)) / 100) +
       Number(bonus.campaignBonus || 0);
     const amount = Math.min(
       requestedAmount,
@@ -766,6 +775,7 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
         ],
       );
   }
+  await notifyLevelIncrease(client, order.customer_id, beforeLevel, bonus);
   await notification(client, {
     customerId: order.customer_id,
     kind: "order",
@@ -894,6 +904,7 @@ export async function changeOrder(client, orderId, status, note, actor) {
     );
   if (!transitions[order.status]?.includes(status))
     fail(409, "Bu status keçidinə icazə verilmir.");
+  if (order.status === "completed") await lockLoyalty(client, order.customer_id);
   if (["cancelled", "failed"].includes(status)) {
     if (order.payment_status === "paid")
       fail(
@@ -975,6 +986,7 @@ export async function refundPayment(client, orderId, reference, actor) {
   ).rows[0];
   if (!order || order.payment_status !== "paid")
     fail(409, "Geri qaytarılacaq təsdiqlənmiş ödəniş yoxdur.");
+  await lockLoyalty(client, order.customer_id);
   await client.query(
     "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,'manual_refund',$2,$3,$4,'refunded')",
     [orderId, reference, order.total_cents, order.currency],

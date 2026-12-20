@@ -1,0 +1,301 @@
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import supertest from "supertest";
+import "../env.js";
+
+const db = new URL(process.env.TEST_DATABASE_URL);
+assert.ok(
+  db.pathname.endsWith("_test") &&
+    ["localhost", "127.0.0.1"].includes(db.hostname),
+  "Only an isolated local test database may be used",
+);
+process.env.DATABASE_URL = db.href;
+process.env.NODE_ENV = "test";
+const { pool, transaction } = await import("../src/db.js");
+const { migrate } = await import("../scripts/migrate.js");
+const { seed } = await import("../scripts/seed.js");
+const { createApp } = await import("../src/app.js");
+const { config } = await import("../src/config.js");
+const { passwordHash } = await import("../src/security.js");
+const { createOrder, quoteOrder, confirmPayment, changeOrder, refundPayment } =
+  await import("../src/commerce.js");
+const {
+  loyaltyFor,
+  loyaltyProgress,
+  loyaltyReduction,
+  lockLoyaltyPolicy,
+  notifyPolicyUpgrades,
+} = await import("../src/loyalty.js");
+const { getConfig } = await import("../src/security.js");
+const { validateEntity } = await import("../src/modules.js");
+const { gameFields, gameAccountFingerprint } =
+  await import("../src/game-profiles.js");
+let first,
+  second,
+  admin,
+  a,
+  b,
+  product = "qa-loyalty-product";
+const password = "Local test only " + randomUUID();
+async function login(email) {
+  const agent = supertest.agent(createApp());
+  const { body } = await agent.get("/api/auth/csrf");
+  const response = await agent
+    .post("/api/auth/customer/login")
+    .set("Origin", config.origin)
+    .set("X-CSRF-Token", body.csrf)
+    .send({ email, password });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const session = await agent.get("/api/auth/customer/session");
+  return { agent, csrf: session.body.csrf };
+}
+const send = (actor, method, path, body) =>
+  actor.agent[method]("/api/customer/" + path)
+    .set("Origin", config.origin)
+    .set("X-CSRF-Token", actor.csrf)
+    .send(body);
+before(async () => {
+  await pool.query("DROP SCHEMA public CASCADE");
+  await pool.query("CREATE SCHEMA public");
+  await migrate();
+  await seed();
+  await pool.query(
+    "UPDATE company_legal_settings SET enforcement_enabled=false WHERE id=true",
+  );
+  await pool.query(
+    `UPDATE entities SET data=data||'{"manualPayments":true,"maintenance":false,"paymentInstructions":"TEST","notificationsEnabled":true}'::jsonb WHERE collection='settings' AND id='main'`,
+  );
+  await pool.query(
+    `UPDATE entities SET data=data||'{"active":true,"percent":0,"campaignBonus":0,"premiumThreshold":10,"eliteThreshold":50,"vipThreshold":150,"premiumDiscountPercent":10,"premiumBonusPercent":5}'::jsonb WHERE collection='bonus' AND id='main'`,
+  );
+  const hash = await passwordHash(password);
+  for (const email of [
+    "qa-loyalty-a@test.example",
+    "qa-loyalty-b@test.example",
+  ]) {
+    const row = (
+      await pool.query(
+        "INSERT INTO customers(name,email,password_hash) VALUES('QA loyalty',$1,$2) RETURNING id",
+        [email, hash],
+      )
+    ).rows[0];
+    if (!first) first = row;
+    else second = row;
+  }
+  admin = (
+    await pool.query(
+      "INSERT INTO administrators(name,email,password_hash,role_id) VALUES('QA loyalty','qa-loyalty-admin@test.example',$1,'super_admin') RETURNING id,name",
+      [hash],
+    )
+  ).rows[0];
+  await pool.query(
+    "INSERT INTO entities(collection,id,data) VALUES('categories','qa-loyalty-game',$1)",
+    [{ name: "QA Mobile Legends", game: "mobile-legends", active: true }],
+  );
+  await pool.query(
+    "INSERT INTO entities(collection,id,data) VALUES('products',$1,$2)",
+    [
+      product,
+      validateEntity("products", {
+        name: "QA ID topup",
+        categoryId: "qa-loyalty-game",
+        price: 10,
+        oldPrice: 10,
+        costPrice: 2,
+        stock: 10,
+        active: true,
+        delivery: "manual",
+        playerIdRequirement: "required",
+      }),
+    ],
+  );
+  a = await login("qa-loyalty-a@test.example");
+  b = await login("qa-loyalty-b@test.example");
+});
+after(async () => pool.end());
+
+test("game profiles CRUD is private, validates fields and never accepts passwords", async () => {
+  const body = {
+    game: "mobile-legends",
+    label: "Main account",
+    playerId: "123456789",
+    serverId: "1234",
+  };
+  assert.equal(
+    (await supertest(createApp()).get("/api/customer/game-accounts")).status,
+    401,
+  );
+  assert.equal(
+    (await send(a, "post", "game-accounts", { ...body, serverId: "" })).status,
+    422,
+  );
+  assert.equal(
+    (
+      await send(a, "post", "game-accounts", {
+        ...body,
+        password: "not stored",
+      })
+    ).status,
+    422,
+  );
+  const saved = await send(a, "post", "game-accounts", body);
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  const id = saved.body.id;
+  assert.equal((await send(a, "post", "game-accounts", body)).status, 409);
+  assert.equal(
+    (await b.agent.get("/api/customer/game-accounts")).body.rows.length,
+    0,
+  );
+  assert.equal(
+    (
+      await send(b, "patch", "game-accounts/" + id, {
+        ...body,
+        label: "Intruder",
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await send(b, "delete", "game-accounts/" + id)).status, 404);
+  assert.equal(
+    (
+      await send(a, "patch", "game-accounts/" + id, {
+        ...body,
+        label: "Edited",
+      })
+    ).body.label,
+    "Edited",
+  );
+  assert.equal(
+    (await a.agent.get("/api/customer/game-accounts")).body.rows[0].serverId,
+    "1234",
+  );
+  assert.equal((await send(a, "delete", "game-accounts/" + id)).status, 200);
+  assert.equal(
+    (await a.agent.get("/api/customer/game-accounts")).body.rows.length,
+    0,
+  );
+});
+
+test("paid completed orders qualify once, refund removes spend, tier pricing and bonus snapshot are server-controlled", async () => {
+  const make = () => ({
+    items: [{ id: product, quantity: 1 }],
+    gameAccounts: {
+      "mobile-legends": { playerId: "123456789", serverId: "1234" },
+    },
+    idempotencyKey: randomUUID(),
+  });
+  await assert.rejects(createOrder(first, { ...make(), gameAccounts: {} }), {
+    status: 422,
+  });
+  const input = make(),
+    order = await createOrder(first, input);
+  assert.equal(order.total_cents, 1000);
+  assert.equal((await loyaltyFor(first.id)).name, "Standart");
+  assert.equal((await createOrder(first, input)).id, order.id);
+  const item = (
+    await pool.query("SELECT game_account FROM order_items WHERE order_id=$1", [
+      order.id,
+    ])
+  ).rows[0].game_account;
+  assert.equal(item.serverId, "1234");
+  assert.equal(item.verified, false);
+  const pay = async (o) =>
+    transaction((c) =>
+      confirmPayment(c, o.id, {
+        provider: "test",
+        reference: randomUUID(),
+        amount: o.total_cents,
+      }),
+    );
+  await pay(order);
+  assert.equal((await loyaltyFor(first.id)).spentCents, 0);
+  await transaction((c) =>
+    changeOrder(c, order.id, "completed", "Delivered test", admin),
+  );
+  assert.equal((await loyaltyFor(first.id)).name, "Premium");
+  assert.equal((await loyaltyFor(second.id)).spentCents, 0);
+  await pay(order);
+  assert.equal(
+    Number(
+      (
+        await pool.query(
+          "SELECT count(*) FROM notifications WHERE customer_id=$1 AND title='Yeni hesab səviyyəsi'",
+          [first.id],
+        )
+      ).rows[0].count,
+    ),
+    1,
+  );
+  const quote = await quoteOrder(first, make());
+  assert.equal(quote.loyaltyDiscountCents, 100);
+  assert.equal(quote.totalCents, 900);
+  const next = await createOrder(first, make());
+  assert.equal(next.total_cents, 900);
+  assert.equal(Number(next.loyalty_bonus_percent), 5);
+  await pay(next);
+  await transaction((c) =>
+    changeOrder(c, next.id, "completed", "Delivered test", admin),
+  );
+  assert.equal(
+    (
+      await pool.query("SELECT amount FROM bonus_ledger WHERE source_key=$1", [
+        "earned:" + next.id,
+      ])
+    ).rows[0].amount,
+    45,
+  );
+  await transaction((c) => refundPayment(c, order.id, randomUUID(), admin));
+  assert.equal((await loyaltyFor(first.id)).name, "Standart");
+  assert.equal((await loyaltyFor(first.id)).spentCents, 900);
+  await transaction(async (client) => {
+    await lockLoyaltyPolicy(client);
+    const old = await getConfig("bonus", client),
+      updated = { ...old, premiumThreshold: 5 };
+    await client.query(
+      "UPDATE entities SET data=$1 WHERE collection='bonus' AND id='main'",
+      [updated],
+    );
+    await notifyPolicyUpgrades(client, old, updated);
+  });
+  assert.equal((await loyaltyFor(first.id)).name, "Premium");
+  assert.equal(
+    Number(
+      (
+        await pool.query(
+          "SELECT count(*) FROM notifications WHERE customer_id=$1 AND title='Yeni hesab səviyyəsi'",
+          [first.id],
+        )
+      ).rows[0].count,
+    ),
+    2,
+  );
+});
+
+test("thresholds, margin floor and game fingerprint validation", () => {
+  assert.equal(loyaltyProgress(150000, {}).name, "VIP");
+  assert.equal(loyaltyReduction(1000, 50, 20, 100), 30);
+  assert.throws(
+    () =>
+      validateEntity("bonus", {
+        premiumThreshold: 100,
+        eliteThreshold: 90,
+        vipThreshold: 150,
+      }),
+    { status: 422 },
+  );
+  assert.throws(
+    () => gameFields("mobile-legends", { playerId: "123456", serverId: "bad" }),
+    { status: 422 },
+  );
+  assert.deepEqual(
+    gameAccountFingerprint({
+      gameAccount: { playerId: "123456", verificationToken: "old" },
+    }),
+    gameAccountFingerprint({
+      gameAccounts: {
+        "pubg-mobile": { playerId: "123456", verificationToken: "new" },
+      },
+    }),
+  );
+});
