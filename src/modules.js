@@ -49,6 +49,32 @@ const fields = {
     selector("delivery", "Çatdırılma üsulu", ["manual", "automatic"], {
       default: "manual",
     }),
+    selector("isSubscription", "Abunəlik məhsuludur?", ["yes", "no"], {
+      default: "no",
+    }),
+    f("subscriptionDuration", "Abunəlik müddəti", "integer", { default: 1 }),
+    selector(
+      "subscriptionUnit",
+      "Müddət vahidi",
+      ["day", "week", "month", "year"],
+      { default: "month" },
+    ),
+    f(
+      "subscriptionAutoRenew",
+      "Avtomatik yenilənməyə uyğun məhsul (provayder tələb olunur)",
+      "boolean",
+    ),
+    f(
+      "subscriptionRenewalPrice",
+      "Yenilənmə qiyməti (₼, 0 = alış qiyməti)",
+      "money",
+    ),
+    selector(
+      "subscriptionExpiryAction",
+      "Müddət bitdikdə hesabın statusu",
+      ["expired", "suspended"],
+      { default: "expired" },
+    ),
     f("seoTitle", "SEO başlığı"),
     f("seoDescription", "SEO açıqlaması", "textarea"),
     f("isSample", "Nümunə məhsuldur", "boolean"),
@@ -255,7 +281,12 @@ const fields = {
       default: true,
     }),
     f("manualPayments", "Manual ödəniş / bank köçürməsi", "boolean"),
-    f("sandboxPaymentsActive", "Test ödənişi (yalnız texniki rejimdə)", "boolean", { default: false }),
+    f(
+      "sandboxPaymentsActive",
+      "Test ödənişi (yalnız texniki rejimdə)",
+      "boolean",
+      { default: false },
+    ),
     f("searchConsoleVerification", "Google Search Console təsdiq kodu"),
     f("seoImage", "SEO paylaşım şəkli", "image"),
     f("demoCheckoutActive", "Sürətli alış üçün demo ödəniş", "boolean", {
@@ -371,12 +402,17 @@ export const modules = [
       readonly: true,
     },
   ),
+  definition("sandbox-payments", "Demo ödənişlər", "wallet-cards", "Maliyyə", {
+    special: true,
+    readonly: true,
+    superOnly: true,
+  }),
   definition(
-    "sandbox-payments",
-    "Demo ödənişlər",
-    "wallet-cards",
-    "Maliyyə",
-    { special: true, readonly: true, superOnly: true },
+    "product-subscriptions",
+    "Abunəliklər",
+    "clock",
+    "Mağaza idarəetməsi",
+    { special: true },
   ),
   definition("payments", "Ödənişlər", "wallet-cards", "Mağaza idarəetməsi", {
     readonly: true,
@@ -688,6 +724,30 @@ export function validateEntity(collection, input, existing = {}) {
     if (["variants", "links", "columns", "payments"].includes(field.type))
       checkNested(value[field.key]);
   if (collection === "products") {
+    if (value.isSubscription === "yes") {
+      const d = value.subscriptionDuration;
+      if (
+        !Number.isInteger(d) ||
+        d < 1 ||
+        d > 3650 ||
+        (value.subscriptionUnit === "year" && d > 10) ||
+        (value.subscriptionUnit === "month" && d > 120) ||
+        !["day", "week", "month", "year"].includes(value.subscriptionUnit) ||
+        !["expired", "suspended"].includes(value.subscriptionExpiryAction)
+      )
+        throw new HttpError(422, "Abunəlik müddəti və statusu etibarlı deyil.");
+      value.subscriptionRenewalPrice =
+        Math.round(value.subscriptionRenewalPrice * 100) / 100;
+      if (
+        value.subscriptionRenewalPrice > 1000000 ||
+        (value.subscriptionRenewalPrice > 0 &&
+          value.subscriptionRenewalPrice < value.costPrice)
+      )
+        throw new HttpError(
+          422,
+          "Yenilənmə qiyməti maya dəyərindən aşağı və ya limitdən böyük ola bilməz.",
+        );
+    }
     if (
       value.familySlug &&
       !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.familySlug)

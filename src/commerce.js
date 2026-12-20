@@ -1,3 +1,9 @@
+import {
+  subscriptionPlan,
+  applyPaidSubscriptions,
+  createRenewalOrder,
+  refundSubscriptionPeriods,
+} from "./product-subscriptions.js";
 import { cartIdentity, selectVariant } from "./catalog-core.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
@@ -241,6 +247,7 @@ async function prepareCart(customer, input, client, reserve = false) {
         Number.isFinite(selected.costPrice) && selected.costPrice >= 0,
       quantity: item.quantity,
       unit: price,
+      subscriptionPlan: subscriptionPlan(selected, price),
       codes: available,
       gameAccount,
     });
@@ -334,7 +341,11 @@ async function prepareCart(customer, input, client, reserve = false) {
     bonusCap: Math.max(0, margin - reduction - spent),
   };
 }
-export async function quoteOrder(customer, input, { sandboxAvailable = false } = {}) {
+export async function quoteOrder(
+  customer,
+  input,
+  { sandboxAvailable = false } = {},
+) {
   return transaction(async (client) => {
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
@@ -371,6 +382,8 @@ export async function quoteOrder(customer, input, { sandboxAvailable = false } =
   });
 }
 export async function createOrder(customer, input) {
+  if (input?.renewalSubscriptionId !== undefined)
+    return createRenewalOrder(customer, input);
   validateCartInput(input);
   const settings = await getConfig("settings");
   if (settings.maintenance)
@@ -426,7 +439,10 @@ export async function createOrder(customer, input) {
       )
     ).rows[0];
     if (previous) {
-      if (previous.request_hash && previous.request_hash !== requestHash)
+      if (
+        previous.renewal_subscription_id ||
+        (previous.request_hash && previous.request_hash !== requestHash)
+      )
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
       return previous;
     }
@@ -451,7 +467,7 @@ export async function createOrder(customer, input) {
     ).rows[0];
     for (const item of items) {
       await client.query(
-        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         [
           order.id,
           item.id,
@@ -466,6 +482,7 @@ export async function createOrder(customer, input) {
           item.variantName,
           item.costCents,
           item.costRecorded,
+          item.subscriptionPlan,
         ],
       );
       if (item.codes) {
@@ -568,9 +585,14 @@ export async function createSandboxPayment(customer, input) {
     .update(
       JSON.stringify({
         items: input.items
-          .map((item) => ({ id: cartIdentity(item.id).key, quantity: item.quantity }))
+          .map((item) => ({
+            id: cartIdentity(item.id).key,
+            quantity: item.quantity,
+          }))
           .sort((a, b) => a.id.localeCompare(b.id)),
-        coupon: String(input.coupon || "").trim().toUpperCase(),
+        coupon: String(input.coupon || "")
+          .trim()
+          .toUpperCase(),
         bonus: Number(input.bonus || 0),
         playerId: input.gameAccount?.playerId || "",
       }),
@@ -620,11 +642,18 @@ export async function createSandboxPayment(customer, input) {
         ],
       )
     ).rows[0];
-    await audit(client, null, "sandbox_payment_tested", "sandbox-payments", row.id, {
-      number: row.number,
-      totalCents: row.total_cents,
-      status: row.status,
-    });
+    await audit(
+      client,
+      null,
+      "sandbox_payment_tested",
+      "sandbox-payments",
+      row.id,
+      {
+        number: row.number,
+        totalCents: row.total_cents,
+        status: row.status,
+      },
+    );
     await notification(client, {
       title: "Test ödənişi tamamlandı",
       message: `TST-${row.number} · Sınaq uğurludur. Real ödəniş və məhsul çatdırılması aparılmayıb.`,
@@ -668,7 +697,12 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
       [orderId],
     )
   ).rows;
-  if (items.some((i) => i.delivery !== "automatic") && !manualNote)
+  if (
+    items.some(
+      (i) => !["automatic", "subscription_renewal"].includes(i.delivery),
+    ) &&
+    !manualNote
+  )
     return { manualRequired: true };
   for (const item of items) {
     if (item.delivery !== "automatic") continue;
@@ -767,10 +801,13 @@ export async function confirmPayment(
     "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,$2,$3,$4,$5,'paid')",
     [orderId, provider, reference, amount, currency],
   );
-  await client.query(
-    "UPDATE orders SET payment_status='paid',paid_at=now(),status=CASE WHEN status='cancelled' THEN status ELSE 'payment_confirmed' END,updated_at=now() WHERE id=$1",
-    [orderId],
-  );
+  const paid = (
+    await client.query(
+      "UPDATE orders SET payment_status='paid',paid_at=now(),status=CASE WHEN status='cancelled' THEN status ELSE 'payment_confirmed' END,updated_at=now() WHERE id=$1 RETURNING paid_at",
+      [orderId],
+    )
+  ).rows[0];
+  await applyPaidSubscriptions(client, order, paid.paid_at);
   await client.query(
     "INSERT INTO order_history(order_id,actor_id,status,note) VALUES($1,$2,'payment_confirmed',$3)",
     [orderId, actor?.id || null, `Serverdə təsdiqləndi: ${provider}`],
@@ -886,7 +923,7 @@ export async function releaseOrder(client, order) {
   );
   const items = (
     await client.query(
-      "SELECT * FROM order_items WHERE order_id=$1 AND delivery<>'automatic' ORDER BY product_id",
+      "SELECT * FROM order_items WHERE order_id=$1 AND delivery NOT IN ('automatic','subscription_renewal') ORDER BY product_id",
       [order.id],
     )
   ).rows;
@@ -946,6 +983,7 @@ export async function refundPayment(client, orderId, reference, actor) {
     "UPDATE orders SET status='refunded',payment_status='refunded',updated_at=now() WHERE id=$1",
     [orderId],
   );
+  await refundSubscriptionPeriods(client, orderId);
   // Delivered activation codes are never returned to available stock.
   await releaseOrder(client, { ...order, bonus_spent: order.bonus_spent });
   const earned = (

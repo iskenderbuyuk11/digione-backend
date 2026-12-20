@@ -1,3 +1,4 @@
+import { subscriptionAdmin } from "./product-subscriptions.js";
 import { productSlug } from "./catalog-core.js";
 import {
   catalogCollection,
@@ -55,6 +56,7 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
+admin.use("/product-subscriptions", subscriptionAdmin);
 admin.use("/developer-access", developerAdmin);
 admin.use("/security-history", adminSecurityRouter());
 admin.use("/support-operators", supportManagement);
@@ -82,11 +84,14 @@ admin.get("/meta", async (req, res) =>
         "SELECT id,data->>'name' AS name,data->>'parentId' AS \"parentId\" FROM entities WHERE collection='categories' AND deleted_at IS NULL ORDER BY position",
       )
     ).rows,
-    products: req.query.products === "omit" ? [] : (
-      await pool.query(
-        "SELECT id,data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL ORDER BY position",
-      )
-    ).rows,
+    products:
+      req.query.products === "omit"
+        ? []
+        : (
+            await pool.query(
+              "SELECT id,data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL ORDER BY position",
+            )
+          ).rows,
     integrations: {
       smtp: !!process.env.SMTP_HOST,
       paymentWebhook: !!config.webhookSecret,
@@ -97,21 +102,37 @@ admin.get("/meta", async (req, res) =>
 admin.get("/product-options", async (req, res) => {
   if (!["discounts", "coupons"].some((id) => can(req.admin, id)))
     fail(403, "Məhsul seçimi üçün səlahiyyətiniz yoxdur.");
-  const select = "SELECT id, data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL";
+  const select =
+    "SELECT id, data->>'name' AS name FROM entities WHERE collection='products' AND deleted_at IS NULL";
   if (req.query.ids !== undefined) {
     const ids = Array.isArray(req.query.ids) ? req.query.ids : [req.query.ids];
-    if (ids.length > 100 || ids.some((id) => typeof id !== "string" || id.length > 200))
+    if (
+      ids.length > 100 ||
+      ids.some((id) => typeof id !== "string" || id.length > 200)
+    )
       fail(422, "Məhsul seçimlərini yoxlayın.");
-    return res.json({ items: (await pool.query(select + " AND id=ANY($1::text[])", [ids])).rows });
+    return res.json({
+      items: (await pool.query(select + " AND id=ANY($1::text[])", [ids])).rows,
+    });
   }
   const q = text(req.query.q).trim();
   const { page } = paging(req);
   const limit = 20;
   const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const { rows } = q
-    ? await pool.query(select + " AND admin_search_text(data->>'name') LIKE admin_search_text($3) ORDER BY position,id LIMIT $1 OFFSET $2", [limit + 1, (page - 1) * limit, pattern])
-    : await pool.query(select + " ORDER BY position,id LIMIT $1 OFFSET $2", [limit + 1, (page - 1) * limit]);
-  res.json({ items: rows.slice(0, limit), nextPage: page < 100000 && rows.length > limit ? page + 1 : null });
+    ? await pool.query(
+        select +
+          " AND admin_search_text(data->>'name') LIKE admin_search_text($3) ORDER BY position,id LIMIT $1 OFFSET $2",
+        [limit + 1, (page - 1) * limit, pattern],
+      )
+    : await pool.query(select + " ORDER BY position,id LIMIT $1 OFFSET $2", [
+        limit + 1,
+        (page - 1) * limit,
+      ]);
+  res.json({
+    items: rows.slice(0, limit),
+    nextPage: page < 100000 && rows.length > limit ? page + 1 : null,
+  });
 });
 admin.get("/search", async (req, res) => {
   const q = text(req.query.q).trim();
@@ -855,7 +876,15 @@ admin.put(
         !moduleMap.has(key) ||
         !Array.isArray(values) ||
         values.some(
-          (v) => !["read", "create", "update", "delete", "reveal", "publish"].includes(v),
+          (v) =>
+            ![
+              "read",
+              "create",
+              "update",
+              "delete",
+              "reveal",
+              "publish",
+            ].includes(v),
         )
       )
         fail(422, "Səlahiyyət siyahısı etibarlı deyil.");
@@ -863,8 +892,13 @@ admin.put(
     }
     await transaction(async (client) => {
       const actor = await lockStaffActor(client, req, "update");
-      if (actor.role_id !== "super_admin") fail(403, "Rolları yalnız Super Admin dəyişə bilər.");
-      const role = (await client.query("SELECT protected FROM roles WHERE id=$1", [req.params.id])).rows[0];
+      if (actor.role_id !== "super_admin")
+        fail(403, "Rolları yalnız Super Admin dəyişə bilər.");
+      const role = (
+        await client.query("SELECT protected FROM roles WHERE id=$1", [
+          req.params.id,
+        ])
+      ).rows[0];
       if (role?.protected) fail(422, "Qorunan rol dəyişdirilə bilməz.");
       await client.query(
         "INSERT INTO roles(id,name,permissions) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET name=$2,permissions=$3",
