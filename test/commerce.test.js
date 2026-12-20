@@ -365,6 +365,13 @@ test("RBAC is enforced by the API; content manager cannot change products or rol
   );
   assert.equal((await content.get("/api/admin/products")).status, 403);
   assert.equal((await content.get("/api/admin/subcategories")).status, 403);
+  assert.equal((await content.get("/api/admin/extensions/telegram-orders")).status,403);
+  assert.equal((await content.get("/api/admin/extensions/families")).status,403);
+  const extension = await owner.get("/api/admin/extensions/family-bonuses");
+  assert.equal(extension.status,200);
+  assert.equal((await send(owner,"patch","admin/extensions/family-bonuses",{...extension.body.settings,earnPercent:101})).status,422);
+  assert.equal((await send(owner,"patch","admin/extensions/family-bonuses",{...extension.body.settings,earnPercent:5})).status,200);
+  assert.equal((await send(owner,"patch","admin/extensions/family-bonuses",extension.body.settings)).status,200);
   assert.equal(
     (
       await send(content, "post", "admin/products/reorder", {

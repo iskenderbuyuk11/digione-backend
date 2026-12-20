@@ -1,6 +1,7 @@
 import { listCustomerSubscriptions } from "./product-subscriptions.js";
 import { gameProfiles } from "./game-profiles.js";
 import { loyaltyFor } from "./loyalty.js";
+import { customerExtensions } from "./commerce-extensions.js";
 import { favorites } from "./favorites.js";
 import { bonusTermsFor } from "./bonus-terms.js";
 import { Router } from "express";
@@ -17,6 +18,7 @@ import {
 } from "./security.js";
 export const customerDashboard = Router();
 customerDashboard.use(customerOnly);
+customerDashboard.use("/extensions", customerExtensions);
 customerDashboard.use("/game-accounts", gameProfiles);
 customerDashboard.get("/loyalty", async (req, res) => res.set("Cache-Control", "no-store").json(await loyaltyFor(req.customer.id)));
 customerDashboard.get("/subscriptions", async (req, res) =>

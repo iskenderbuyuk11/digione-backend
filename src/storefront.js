@@ -38,6 +38,7 @@ import { mailReady, sendMail } from "./mail.js";
 import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
 import { loyaltyFor } from "./loyalty.js";
+import { extensionPolicy } from "./commerce-extensions.js";
 import { googleReady } from "./google-auth.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -492,6 +493,27 @@ store.get("/customer/overview", customerOnly, async (req, res) =>
     ),
   }),
 );
+store.get("/upsell", async (req,res) => {
+  const policy=await extensionPolicy("upsell");
+  if (!policy.enabled) return res.set("Cache-Control","no-store").json({rows:[]});
+  const ids=new Set(String(req.query.items||"").split(",").slice(0,50).map(id=>id.split("::")[0]).filter(Boolean));
+  if (!ids.size) return res.json({rows:[]});
+  const data=await publicData(), products=data.products;
+  const categories=new Set(products.filter(p=>ids.has(p.id)).flatMap(p=>p.categoryPath||[p.categoryId]));
+  const preferred=new Set(policy.productIds||[]), candidates=[];
+  for(const p of products){
+    if(ids.has(p.id)||p.isSample||p.requiresPlayerId||!p.inStock||preferred.size&&!preferred.has(p.id))continue;
+    if(req.query.gift==="1"&&(p.delivery!=="automatic"||p.isSubscription==="yes"))continue;
+    const variants=p.variants?.length?p.variants:[{sku:"",price:p.price,oldPrice:p.oldPrice,image:p.image,inStock:p.inStock,name:""}];
+    for(const v of variants){
+      if(!v.inStock||v.price<Number(policy.minPrice)||v.price>Number(policy.maxPrice))continue;
+      candidates.push({id:p.id+(v.sku?"::"+encodeURIComponent(v.sku):""),productId:p.id,name:p.name+(v.name?" · "+v.name:""),price:v.price,oldPrice:v.oldPrice,image:v.image||p.image,url:p.url,inStock:true,related:(p.categoryPath||[p.categoryId]).some(c=>categories.has(c))});
+    }
+  }
+  candidates.sort((a,b)=>Number(b.related)-Number(a.related)||Math.abs(a.price-2.5)-Math.abs(b.price-2.5)||a.name.localeCompare(b.name));
+  const seen=new Set(),rows=[];for(const p of candidates){if(seen.has(p.productId))continue;seen.add(p.productId);rows.push(p);if(rows.length===3)break;}
+  res.set("Cache-Control","no-store").json({rows});
+});
 const avatarUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },

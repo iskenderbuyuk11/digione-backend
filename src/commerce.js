@@ -12,6 +12,7 @@ import { getConfig, encrypt, decrypt, hmac } from "./security.js";
 import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
 import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js";
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
+import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -207,14 +208,13 @@ async function prepareCart(customer, input, client, reserve = false) {
       (v) => v.sku === identity.sku,
     );
     const game = await categoryGame(client, row.data.categoryId, category.data);
-    const gameAccount =
-      reserve &&
-      (await categoryPlayerIdRequired(
+    const requiresGameId = await categoryPlayerIdRequired(
         client,
         row.data.categoryId,
         category.data,
         row.data,
-      ))
+      );
+    const gameAccount = reserve && requiresGameId
         ? validateGameAccount(game, input.gameAccounts?.[game] || (game === "pubg-mobile" ? input.gameAccount : null), customer.id)
         : {};
     const price = await discountPrice(
@@ -251,6 +251,7 @@ async function prepareCart(customer, input, client, reserve = false) {
       subscriptionPlan: subscriptionPlan(selected, price),
       codes: available,
       gameAccount,
+      requiresGameId,
     });
   }
   if (subtotal > 100000000) fail(422, "Səbətin məbləği limitdən böyükdür.");
@@ -330,7 +331,10 @@ async function prepareCart(customer, input, client, reserve = false) {
     fail(422, "Bonus istifadəsi limitə və ya balansa uyğun deyil.");
   if (reduction + spent > margin)
     fail(422, "Endirim və bonus məhsulların icazə verilən həddini aşır.");
-  const total = subtotal - reduction - spent;
+  const extensions = checkoutExtensionFingerprint(input);
+  const family = await familyCheckout(client, customer.id, extensions.familyBonus || 0, subtotal - reduction - spent, margin - reduction - spent, reserve);
+  const gift = await validateGift(customer, extensions.gift, items, client);
+  const total = subtotal - reduction - spent - family.spend;
   if (total <= 0) fail(422, "Sifarişin ödəniləcək məbləği müsbət olmalıdır.");
   return {
     items,
@@ -341,7 +345,9 @@ async function prepareCart(customer, input, client, reserve = false) {
     couponId,
     loyaltyDiscount,
     loyaltyBonusPercent: loyalty.bonusPercent,
-    bonusCap: Math.max(0, margin - reduction - spent),
+    bonusCap: Math.max(0, margin - reduction - spent - family.spend),
+    family,
+    gift,
   };
 }
 export async function quoteOrder(
@@ -350,6 +356,7 @@ export async function quoteOrder(
   { sandboxAvailable = false } = {},
 ) {
   return transaction(async (client) => {
+    if (sandboxAvailable && (input.gift || Number(input.familyBonus))) fail(422,"Sınaq ödənişində ailə bonusu və hədiyyə istifadə edilmir.");
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
     return {
@@ -364,6 +371,8 @@ export async function quoteOrder(
       discountCents: q.reduction,
       loyaltyDiscountCents: q.loyaltyDiscount,
       bonusSpent: q.spent,
+      familyBonusSpent: q.family.spend,
+      familyBonusCap: q.family.cap,
       totalCents: q.total,
       currency: "AZN",
       paymentMethods: sandboxAvailable
@@ -386,8 +395,10 @@ export async function quoteOrder(
   });
 }
 export async function createOrder(customer, input) {
-  if (input?.renewalSubscriptionId !== undefined)
+  if (input?.renewalSubscriptionId !== undefined) {
+    if (input.gift || Number(input.familyBonus)) fail(422,"Abunəlik yenilənməsi sabit qiymətlə həyata keçirilir.");
     return createRenewalOrder(customer, input);
+  }
   validateCartInput(input);
   const settings = await getConfig("settings");
   if (settings.maintenance)
@@ -422,6 +433,7 @@ export async function createOrder(customer, input) {
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
         ...gameAccountFingerprint(input),
+        ...checkoutExtensionFingerprint(input),
       }),
     )
     .digest("hex");
@@ -450,16 +462,16 @@ export async function createOrder(customer, input) {
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
       return previous;
     }
-    const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent } =
+    const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *",
+        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
         [
           customer.id,
           subtotal,
           reduction,
-          spent,
+          spent + family.spend,
           total,
           couponId,
           input.idempotencyKey,
@@ -468,9 +480,14 @@ export async function createOrder(customer, input) {
           requestHash,
           loyaltyDiscount,
           loyaltyBonusPercent,
+          family.familyId,
+          family.spend,
+          family.percent,
         ],
       )
     ).rows[0];
+    await spendFamilyBonus(client, order);
+    await insertGift(client, order, gift);
     for (const item of items) {
       await client.query(
         "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
@@ -572,6 +589,7 @@ function sandboxPaymentReceipt(row) {
 export async function createSandboxPayment(customer, input) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     fail(422, "Sınaq məlumatları yanlışdır.");
+  if (input.gift || Number(input.familyBonus)) fail(422,"Sınaq ödənişində ailə bonusu və hədiyyə istifadə edilmir.");
   const settings = await getConfig("settings");
   if (settings.maintenance !== true || settings.sandboxPaymentsActive !== true)
     fail(403, "Sandbox ödənişi yalnız aktiv texniki rejimdə açıqdır.");
@@ -753,6 +771,7 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
       manualNote || "Ödəniş təsdiqindən sonra avtomatik çatdırıldı",
     ],
   );
+  let personalEarned = 0;
   if (bonus.active) {
     const requestedAmount =
       items.reduce((s, i) => s + i.quantity * i.bonus_per_unit, 0) +
@@ -763,6 +782,7 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
       requestedAmount,
       order.bonus_cap_cents ?? requestedAmount,
     );
+    personalEarned = Math.max(0, amount);
     if (amount > 0)
       await client.query(
         "INSERT INTO bonus_ledger(customer_id,amount,reason,source_key,order_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
@@ -775,6 +795,8 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
         ],
       );
   }
+  await earnFamilyBonus(client, order, personalEarned);
+  await notifyGiftReady(client, order);
   await notifyLevelIncrease(client, order.customer_id, beforeLevel, bonus);
   await notification(client, {
     customerId: order.customer_id,
@@ -968,17 +990,19 @@ export async function releaseOrder(client, order) {
           [item.product_id, item.quantity],
         );
     }
-  if (order.bonus_spent)
+  const personalSpent = order.bonus_spent - (order.family_bonus_spent || 0);
+  if (personalSpent)
     await client.query(
       "INSERT INTO bonus_ledger(customer_id,amount,reason,source_key,order_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
       [
         order.customer_id,
-        order.bonus_spent,
+        personalSpent,
         "Ləğv olunmuş sifarişin bonusu",
         `release:${order.id}`,
         order.id,
       ],
     );
+  await releaseFamilyBonus(client, order);
 }
 export async function refundPayment(client, orderId, reference, actor) {
   const order = (
@@ -998,6 +1022,7 @@ export async function refundPayment(client, orderId, reference, actor) {
   await refundSubscriptionPeriods(client, orderId);
   // Delivered activation codes are never returned to available stock.
   await releaseOrder(client, { ...order, bonus_spent: order.bonus_spent });
+  await refundFamilyBonus(client, order);
   const earned = (
     await client.query("SELECT amount FROM bonus_ledger WHERE source_key=$1", [
       `earned:${orderId}`,
@@ -1045,7 +1070,9 @@ export async function orderDetails(id, customerId = null) {
       [id],
     )
   ).rows;
-  if (customerId && order.payment_status === "paid")
+  const gift = (await pool.query("SELECT id,status FROM order_gifts WHERE order_id=$1",[id])).rows[0];
+  if (gift) order.gift = gift;
+  if (customerId && !gift && order.payment_status === "paid")
     order.codes = (
       await pool.query(
         "SELECT product_id,ciphertext FROM inventory_codes WHERE order_id=$1 AND state='delivered'",

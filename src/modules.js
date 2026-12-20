@@ -422,6 +422,12 @@ export const modules = [
   definition("payments", "Ödənişlər", "wallet-cards", "Mağaza idarəetməsi", {
     readonly: true,
   }),
+  definition("families", "Ailələr", "users-round", "İstifadəçilər", { special: true }),
+  definition("family-bonuses", "Ailə bonusları", "gift", "İstifadəçilər", { special: true }),
+  definition("gifts", "Hədiyyə əməliyyatları", "gift", "Mağaza idarəetməsi", { special: true }),
+  definition("upsell", "Əlavə məhsul təklifləri", "shopping-bag", "Mağaza idarəetməsi", { special: true }),
+  definition("telegram-catalog", "Telegram məhsul bildirişləri", "message-circle", "Sistem", { special: true, superOnly: true }),
+  definition("telegram-orders", "Telegram sifariş botu", "message-circle", "Sistem", { special: true, superOnly: true }),
   definition("discounts", "Endirimlər", "badge-percent", "Mağaza idarəetməsi"),
   definition("coupons", "Promokodlar", "gift", "Mağaza idarəetməsi"),
   definition(
