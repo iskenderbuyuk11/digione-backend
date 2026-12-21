@@ -95,7 +95,7 @@ function verifyCsrf(req, token) {
 }
 export function csrf(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  if (req.path === "/payments/webhook") return next();
+  if (req.path === "/payments/webhook" || (config.sandbox && req.path === "/payments/sandbox/webhook")) return next();
   const origin = req.get("origin");
   if (req.adminSite ? origin !== "https://" + config.adminHostname :
       origin && !trustedOrigins().has(origin))

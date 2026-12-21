@@ -407,6 +407,7 @@ export const modules = [
       readonly: true,
     },
   ),
+  definition("sandbox-gateway", "Sandbox idarəetməsi", "wallet-cards", "Maliyyə", { special: true, superOnly: true }),
   definition("sandbox-payments", "Demo ödənişlər", "wallet-cards", "Maliyyə", {
     special: true,
     readonly: true,

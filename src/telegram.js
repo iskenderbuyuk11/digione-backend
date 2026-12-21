@@ -7,6 +7,11 @@ import { can } from "./modules.js";
 import { changed } from "./events.js";
 
 export function telegramConfig(bot, env = process.env) {
+  if(config.sandbox) {
+    const token=env.SANDBOX_TELEGRAM_BOT_TOKEN,chatId=env.SANDBOX_TELEGRAM_TEST_CHAT_ID;
+    const external=/^\d+:[A-Za-z0-9_-]{20,}$/.test(token||"") && /^-?\d{1,20}$/.test(chatId||"");
+    return {token,chatId,users:{},ready:true,simulated:!external};
+  }
   const token =
     bot === "catalog"
       ? env.TELEGRAM_CATALOG_BOT_TOKEN
@@ -367,6 +372,14 @@ export async function drainTelegram(
       );
       continue;
     }
+    if(config.sandbox) {
+      content.text="[SANDBOX] "+content.text;
+      if(cfg.simulated){
+        await pool.query("UPDATE telegram_outbox SET status='sent',sent_at=now(),last_error='sandbox_simulated' WHERE id=$1",[row.id]);
+        sent++;
+        continue;
+      }
+    }
     const sendText = () =>
       telegramRequest(
         cfg.token,
@@ -607,7 +620,7 @@ export async function runTelegramJobs() {
     await scanTelegramCatalog().catch((e) =>
       console.error("Telegram catalog scan:", e.code || "internal"),
     );
-    await pollTelegramOrders().catch((e) =>
+    if (!config.sandbox) await pollTelegramOrders().catch((e) =>
       console.error("Telegram orders polling:", e.code || "internal"),
     );
     for (const bot of ["orders", "catalog"])

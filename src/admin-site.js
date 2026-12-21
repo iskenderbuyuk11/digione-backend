@@ -30,7 +30,7 @@ export function adminHostBoundary(req, res, next) {
     req.adminAllowed = true;
     return next();
   }
-  req.adminAllowed = !config.adminHostname && development && loopback.has(hostname);
+  req.adminAllowed = config.sandbox || (!config.adminHostname && development && loopback.has(hostname));
   if (legacyHost.test(hostname) || (!req.adminAllowed && adminPath.test(req.path)))
     return notFound(res);
   // The separate operator portal keeps its existing host. Its old alias on the shop is disabled.

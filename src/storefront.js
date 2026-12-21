@@ -1,3 +1,5 @@
+import { PaymentProvider } from "./payment-provider.js";
+import { gatewayRoutes } from "./sandbox-gateway.js";
 import {
   cartIdentity,
   selectVariant,
@@ -796,6 +798,7 @@ store.post(
   customerOnly,
   publicLimit,
   async (req, res) => {
+    if (config.sandbox) fail(403, "Use DIGIONE Sandbox Gateway.");
     const settings = await getConfig("settings");
     if (
       settings.maintenance !== true ||
@@ -1102,7 +1105,9 @@ store.get("/subscribe/confirm", async (req, res) => {
       `<!doctype html><html lang="az"><meta charset="utf-8"><title>Digione.az abunəlik</title><h1>${result.rowCount ? "Abunəlik təsdiqləndi." : "Keçid etibarlı deyil və ya müddəti bitib."}</h1><a href="/">Ana səhifə</a></html>`,
     );
 });
+store.use(gatewayRoutes);
 store.post("/payments/webhook", publicLimit, async (req, res) => {
+  if (config.sandbox) fail(404, "LIVE webhook disabled in sandbox.");
   if (!config.webhookSecret) fail(503, "Ödəniş inteqrasiyası qoşulmayıb.");
   const timestamp = req.get("x-payment-timestamp");
   const signature = req.get("x-payment-signature");
@@ -1111,12 +1116,8 @@ store.post("/payments/webhook", publicLimit, async (req, res) => {
     Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
   )
     fail(401, "Webhook vaxtı etibarlı deyil.");
-  const expected = crypto
-    .createHmac("sha256", config.webhookSecret)
-    .update(timestamp + ".")
-    .update(req.rawBody || Buffer.alloc(0))
-    .digest("hex");
-  if (!equal(signature, expected)) fail(401, "Webhook imzası yanlışdır.");
+  const configuredProvider = new PaymentProvider("configured", () => config.webhookSecret);
+  if (!configuredProvider.verify(req.rawBody || Buffer.alloc(0), timestamp, signature)) fail(401, "Webhook imzası yanlışdır.");
   const body = req.body;
   if (
     !/^[a-zA-Z0-9_-]{3,100}$/.test(body.eventId || "") ||

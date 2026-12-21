@@ -7,19 +7,28 @@ export const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
 );
+export const sandboxMode = process.env.DIGIONE_ENV === "sandbox";
+const database = sandboxMode ? process.env.SANDBOX_DATABASE_URL : process.env.DATABASE_URL;
+if (database) {
+  const name = decodeURIComponent(new URL(database).pathname.slice(1));
+  if (sandboxMode !== /_sandbox$/i.test(name))
+    throw new Error("Database environment mismatch: sandbox requires an isolated *_sandbox database.");
+}
+if (sandboxMode && !database) throw new Error("SANDBOX_DATABASE_URL required");
 export const frontendRoot = path.resolve(
   root,
   process.env.FRONTEND_DIR || "../frontend",
 );
 export const uploadsRoot = path.resolve(
   root,
-  process.env.UPLOAD_DIR || "uploads",
+  sandboxMode ? "uploads-sandbox" : process.env.UPLOAD_DIR || "uploads",
 );
 export const backupsRoot = path.resolve(
   root,
-  process.env.BACKUP_DIR || "backups",
+  sandboxMode ? "backups-sandbox" : process.env.BACKUP_DIR || "backups",
 );
 export const config = {
+  sandbox: sandboxMode,
   production: process.env.NODE_ENV === "production",
   rewardsParticipation: process.env.REWARDS_PARTICIPATION_ENABLED === "true",
   frontendEdgeSecret: process.env.FRONTEND_EDGE_SECRET || "",
@@ -34,15 +43,16 @@ export const config = {
     process.env.SUPPORT_ORIGIN ||
     process.env.APP_ORIGIN ||
     "http://127.0.0.1:4173",
-  database: process.env.DATABASE_URL,
+  database,
   streamerOrigin:
     process.env.STREAMER_ORIGIN ||
     process.env.APP_ORIGIN ||
     "http://127.0.0.1:4173",
-  sessionSecret: process.env.SESSION_SECRET,
-  inventoryKey: process.env.INVENTORY_KEY,
-  setupToken: process.env.SETUP_TOKEN,
-  webhookSecret: process.env.PAYMENT_WEBHOOK_SECRET || "",
+  sessionSecret: sandboxMode ? process.env.SANDBOX_SESSION_SECRET : process.env.SESSION_SECRET,
+  inventoryKey: sandboxMode ? process.env.SANDBOX_INVENTORY_KEY : process.env.INVENTORY_KEY,
+  setupToken: sandboxMode ? process.env.SANDBOX_SETUP_TOKEN : process.env.SETUP_TOKEN,
+  webhookSecret: sandboxMode ? process.env.SANDBOX_WEBHOOK_SECRET : process.env.PAYMENT_WEBHOOK_SECRET || "",
+  sandboxAccessSecret: process.env.SANDBOX_ACCESS_SECRET || "",
   googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),
   googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
 };
@@ -60,6 +70,23 @@ export function uploadUrl(value) {
   return config.apiOrigin === config.origin ? upload : new URL(upload, config.apiOrigin).href;
 }
 export function checkConfig() {
+  if (config.sandbox) {
+    if (!config.webhookSecret || config.webhookSecret.length < 64 || config.sandboxAccessSecret.length < 48 ||
+        /GENERATE|REPLACE/i.test(config.webhookSecret + config.sandboxAccessSecret))
+      throw new Error("Sandbox requires independent webhook and staff access secrets.");
+    if (new Set([config.webhookSecret, config.sandboxAccessSecret, config.sessionSecret, config.setupToken, config.inventoryKey]).size !== 5)
+      throw new Error("Sandbox secrets must be distinct.");
+    if (process.env.SANDBOX_TELEGRAM_BOT_TOKEN || process.env.SANDBOX_TELEGRAM_TEST_CHAT_ID) {
+      const liveIds=(process.env.SANDBOX_BLOCKED_LIVE_TELEGRAM_IDS||"").split(",").map(x=>x.trim()).filter(Boolean);
+      if (!liveIds.length || liveIds.includes(process.env.SANDBOX_TELEGRAM_TEST_CHAT_ID))
+        throw new Error("Sandbox Telegram requires known LIVE chat denylist and distinct test chat.");
+    }
+    if(config.production && (config.host!=="127.0.0.1" || config.port===4173))throw new Error("Sandbox must use a separate loopback port.");
+    if (config.adminHostname || config.apiOrigin !== config.origin || config.supportOrigin !== config.origin || config.streamerOrigin !== config.origin)
+      throw new Error("Sandbox requires a single isolated origin and no LIVE admin hostname.");
+    if (["digione.az","www.digione.az","api.digione.az","supportadmin.digione.az","streamer.digione.az"].includes(new URL(config.origin).hostname))
+      throw new Error("Sandbox cannot use a LIVE hostname.");
+  }
   if (config.adminHostname && !validAdminHostname(config.adminHostname))
     throw new Error("ADMIN_HOSTNAME etibarlı deyil.");
   for (const value of [

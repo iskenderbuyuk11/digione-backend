@@ -3,10 +3,14 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { pool, transaction } from "../src/db.js";
-import { frontendRoot } from "../src/config.js";
+import { frontendRoot, config } from "../src/config.js";
 import { modules } from "../src/modules.js";
 export async function seed(db = pool) {
-  if(process.env.NODE_ENV==="production")throw new Error("Production mühitində nümunə seed məlumatlarının yaradılması bloklanıb.");
+  if(config.sandbox){
+    const marker=(await db.query("SELECT mode,current_database() AS name FROM deployment_environment WHERE singleton")).rows[0];
+    if(marker?.mode!=="sandbox" || !/_sandbox$/i.test(marker.name))throw new Error("Sandbox seed database marker mismatch.");
+  }
+  if(process.env.NODE_ENV==="production" && process.env.DIGIONE_ENV!=="sandbox")throw new Error("Production mühitində nümunə seed məlumatlarının yaradılması bloklanıb.");
   const state = {};
   for (const file of [
     "products-data",

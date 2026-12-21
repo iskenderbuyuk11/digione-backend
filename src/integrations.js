@@ -38,6 +38,7 @@ integrations.post(
   "/",
   requirePermission("settings", "update"),
   async (req, res) => {
+    if (config.sandbox) fail(403, "Sandbox external adapters are configured separately.");
     if (req.admin.role_id !== "super_admin")
       fail(403, "Məxfi inteqrasiyaları yalnız Super Admin dəyişə bilər.");
     await requireOwnPassword(req, req.body.currentPassword);

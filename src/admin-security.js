@@ -80,6 +80,7 @@ const eventNames = {
 };
 
 async function geoLookup(ip, key) {
+  if (process.env.DIGIONE_ENV === "sandbox") return;
   try {
     const response = await fetch("https://api.ipapi.is/", {
       method: "POST", headers: { "content-type": "application/json" },

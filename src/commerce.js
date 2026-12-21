@@ -7,6 +7,8 @@ import {
 import { cartIdentity, selectVariant } from "./catalog-core.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
+import { config } from "./config.js";
+import { gatewayEnabled, createGatewaySession, traceOrder } from "./sandbox-gateway.js";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig, encrypt, decrypt, hmac } from "./security.js";
 import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
@@ -356,7 +358,7 @@ export async function quoteOrder(
   { sandboxAvailable = false } = {},
 ) {
   return transaction(async (client) => {
-    if (sandboxAvailable && (input.gift || Number(input.familyBonus))) fail(422,"Sınaq ödənişində ailə bonusu və hədiyyə istifadə edilmir.");
+    if (!config.sandbox && sandboxAvailable && (input.gift || Number(input.familyBonus))) fail(422,"Sınaq ödənişində ailə bonusu və hədiyyə istifadə edilmir.");
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
     return {
@@ -375,7 +377,7 @@ export async function quoteOrder(
       familyBonusCap: q.family.cap,
       totalCents: q.total,
       currency: "AZN",
-      paymentMethods: sandboxAvailable
+      paymentMethods: config.sandbox ? ((await gatewayEnabled(client)) ? [{ id: "sandbox", name: "DIGIONE Sandbox" }] : []) : sandboxAvailable
         ? [{ id: "sandbox", name: "Test ödənişi · simulyasiya" }]
         : settings.manualPayments &&
             String(settings.paymentInstructions || "").trim()
@@ -395,18 +397,20 @@ export async function quoteOrder(
   });
 }
 export async function createOrder(customer, input) {
+  if(config.sandbox && Object.keys(input||{}).some(key=>/card|cvv|cvc|pan|expiry/i.test(key)))fail(422,"Only synthetic test card tokens accepted.");
   if (input?.renewalSubscriptionId !== undefined) {
     if (input.gift || Number(input.familyBonus)) fail(422,"Abunəlik yenilənməsi sabit qiymətlə həyata keçirilir.");
     return createRenewalOrder(customer, input);
   }
   validateCartInput(input);
   const settings = await getConfig("settings");
-  if (settings.maintenance)
+  if (config.sandbox) { if (!(await gatewayEnabled())) fail(503, "Sandbox deaktivdir."); }
+  else if (settings.maintenance)
     fail(503, "Texniki xidmət zamanı yeni sifariş qəbul edilmir.");
-  if (input.paymentMethod === "sandbox")
+  if (!config.sandbox && input.paymentMethod === "sandbox")
     fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
   if (
-    (!settings.manualPayments ||
+    !config.sandbox && (!settings.manualPayments ||
       !String(settings.paymentInstructions || "").trim()) &&
     !(process.env.NODE_ENV === "test" && process.env.PAYMENT_WEBHOOK_SECRET)
   )
@@ -475,7 +479,7 @@ export async function createOrder(customer, input) {
           total,
           couponId,
           input.idempotencyKey,
-          settings.manualPayments ? "manual" : "webhook",
+          config.sandbox ? "sandbox" : settings.manualPayments ? "manual" : "webhook",
           bonusCap,
           requestHash,
           loyaltyDiscount,
@@ -565,6 +569,7 @@ export async function createOrder(customer, input) {
         ),
       },
     );
+    if (config.sandbox) await createGatewaySession(client, order);
     return order;
   });
 }
@@ -756,6 +761,7 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
         [code.id, orderId],
       );
   }
+  if(config.sandbox)await traceOrder(client,orderId,"stock_and_delivery","ok","commerce.fulfill","Automatic codes delivered or manual delivery recorded.");
   await lockLoyalty(client, order.customer_id);
   const bonus = await getConfig("bonus", client);
   const beforeLevel = await loyaltyFor(order.customer_id, client, bonus);
@@ -795,7 +801,9 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
         ],
       );
   }
+  if(config.sandbox)await traceOrder(client,orderId,"personal_bonus","ok","commerce.fulfill","Calculated: "+personalEarned);
   await earnFamilyBonus(client, order, personalEarned);
+  if(config.sandbox)await traceOrder(client,orderId,"family_bonus","ok","commerce-extensions","Policy evaluated; see actual ledger.");
   await notifyGiftReady(client, order);
   await notifyLevelIncrease(client, order.customer_id, beforeLevel, bonus);
   await notification(client, {
@@ -804,6 +812,7 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
     title: "Sifarişin tamamlandı",
     message: `DGN-${order.number}: məhsullarına şəxsi hesabından baxa bilərsən.`,
   });
+  if(config.sandbox)await traceOrder(client,orderId,"order_completed","ok","commerce.fulfill","Gift, loyalty and notification services called.");
   await audit(client, actor, "fulfilled", "orders", orderId, {
     manual: !!manualNote,
   });
@@ -819,6 +828,8 @@ export async function confirmPayment(
     await client.query("SELECT * FROM orders WHERE id=$1 FOR UPDATE", [orderId])
   ).rows[0];
   if (!order) fail(404, "Sifariş tapılmadı.");
+  if ((provider === "digione_sandbox") !== config.sandbox) fail(403, "Payment environment mismatch.");
+  if (config.sandbox && order.payment_method !== "sandbox") fail(403, "Invalid sandbox order.");
   if (amount !== order.total_cents || currency !== order.currency)
     fail(422, "Ödəniş məbləği və ya valyutası sifarişlə uyğun deyil.");
   if (["failed", "refund_pending"].includes(order.status))
@@ -840,6 +851,7 @@ export async function confirmPayment(
     )
   ).rows[0];
   await applyPaidSubscriptions(client, order, paid.paid_at);
+  if(config.sandbox)await traceOrder(client,orderId,"subscription_policy","ok","product-subscriptions","See applied subscription periods for this order.");
   await client.query(
     "INSERT INTO order_history(order_id,actor_id,status,note) VALUES($1,$2,'payment_confirmed',$3)",
     [orderId, actor?.id || null, `Serverdə təsdiqləndi: ${provider}`],
@@ -1003,6 +1015,7 @@ export async function releaseOrder(client, order) {
       ],
     );
   await releaseFamilyBonus(client, order);
+  if(config.sandbox)await traceOrder(client,order.id,"reservation_release","ok","commerce.releaseOrder","Reservation and spent bonus evaluated.");
 }
 export async function refundPayment(client, orderId, reference, actor) {
   const order = (

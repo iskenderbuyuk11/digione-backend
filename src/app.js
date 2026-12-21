@@ -30,10 +30,12 @@ import { support, chat } from "./support.js";
 import { streamer } from "./streamer.js";
 import {maintenancePublic,maintenanceGuard,maintenancePolicy} from './developer-access.js';
 import { recordAdminSecurityEvent, trustedProxy, trustedProxyAddresses } from "./admin-security.js";
+import { sandboxGate } from "./sandbox-gateway.js";
 import { adminHostBoundary, adminSiteRouter, apiLimit } from "./admin-site.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  app.use(sandboxGate);
   app.use(observeRequest);
   app.use((req, res, next) => {
     res.locals.cspNonce = crypto.randomBytes(18).toString("base64");
@@ -174,7 +176,7 @@ export function createApp() {
     express.json({
       limit: "512kb",
       verify: (req, res, buf) => {
-        if (req.originalUrl === "/api/payments/webhook") req.rawBody = buf;
+        if (["/api/payments/webhook", "/api/payments/sandbox/webhook"].includes(req.originalUrl)) req.rawBody = buf;
       },
     }),
   );
@@ -278,6 +280,8 @@ export function createApp() {
           '"></head>',
       );
     }
+    if (config.sandbox) html = html.replaceAll(/https:\/\/(?:www\.|api\.)?digione\.az(?=\/)/g, config.origin)
+      .replace("<html ", '<html data-sandbox="true" ');
     const data = await publicData();
     const req = res.req;
     const privatePage = req.hostname !== new URL(config.origin).hostname;
@@ -293,7 +297,7 @@ export function createApp() {
     res
       .type("text/plain")
       .send(
-        req.hostname === new URL(config.origin).hostname
+        !config.sandbox && req.hostname === new URL(config.origin).hostname
           ? robots()
           : "User-agent: *\nDisallow: /\n",
       ),
