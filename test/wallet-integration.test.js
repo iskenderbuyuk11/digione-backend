@@ -215,6 +215,14 @@ test(
         expectedTotalCents: 999,
       });
       assert.equal(wrong.status, 409);
+      assert.match(wrong.body.error, /Yekun qiymət dəyişib/);
+      const missing = checkout(randomUUID());
+      delete missing.expectedTotalCents;
+      const unconfirmed = await buyer.send("post", "customer/orders", missing);
+      assert.equal(unconfirmed.status, 409);
+      assert.match(unconfirmed.body.error, /Ödəniş məbləği təsdiqlənməyib/);
+      assert.equal((await buyer.a.get("/api/customer/overview")).body.walletBalanceCents, 1500);
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM orders")).rows[0].n, 0);
       const [first, second] = await Promise.all([
         buyer.send("post", "customer/orders", checkout(randomUUID())),
         buyer.send("post", "customer/orders", checkout(randomUUID())),

@@ -410,6 +410,8 @@ export async function createOrder(customer, input) {
     fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
   const useWallet = input.paymentMethod === "wallet";
   if (input.paymentMethod && !["manual", "wallet"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
+  if (useWallet && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0))
+    fail(409, "Ödəniş məbləği təsdiqlənməyib. Səhifəni yeniləyin və yenidən cəhd edin.");
   if (
     !useWallet &&
     (!settings.manualPayments ||
@@ -473,7 +475,7 @@ export async function createOrder(customer, input) {
     }
     const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
-    if(useWallet && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents!==total)) fail(409,"Yekun qiymət dəyişib. Məbləği yenidən yoxlayın.");
+    if(useWallet && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
     const order = (
       await client.query(
         "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
