@@ -229,7 +229,7 @@ customerDashboard.post("/password", securityLimit, async (req, res) => {
 customerDashboard.get("/orders", async (req, res) => {
   const f = filters(req);
   const result = await pool.query(
-    `SELECT o.id,o.number,o.total_cents,o.status,o.payment_status,o.created_at,
+    `SELECT o.id,o.number,o.total_cents,o.status,o.payment_status,o.payment_method,o.created_at,
  coalesce((SELECT jsonb_agg(jsonb_build_object('name',i.name,'quantity',i.quantity,'image',e.data->>'image')) FROM order_items i LEFT JOIN entities e ON e.collection='products' AND e.id=i.product_id WHERE i.order_id=o.id),'[]'::jsonb) AS items,count(*) OVER() AS full_count
  FROM orders o WHERE o.customer_id=$1 AND ($2='' OR o.status=$2) AND ($3::timestamptz IS NULL OR o.created_at>=$3) AND ($4::timestamptz IS NULL OR o.created_at<=$4)
  AND ((o.number::text ILIKE $5 OR ('DGN-'||o.number)::text ILIKE $5) OR EXISTS(SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.name ILIKE $5)) ORDER BY o.created_at DESC LIMIT $6 OFFSET $7`,

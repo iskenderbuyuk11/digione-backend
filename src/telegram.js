@@ -267,7 +267,7 @@ async function orderSummary(client, idOrNumber) {
   if (!isUuid && !/^\d{1,18}$/.test(number)) return null;
   const order = (
     await client.query(
-      `SELECT o.id,o.number,o.customer_id,c.name,o.status,o.payment_status,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
+      `SELECT o.id,o.number,o.customer_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
       [isUuid ? id : number],
     )
   ).rows[0];
@@ -286,6 +286,7 @@ function orderText(order, payload = {}) {
     `${order.name} · ${order.customer_id}`,
     `Məbləğ: ${price(order.total_cents / 100)}`,
     `Ödəniş: ${payload.paymentStatus || order.payment_status}`,
+    ...(order.payment_method === "wallet" ? ["Ödəniş üsulu: DIGIONE balansı"] : []),
     `Status: ${payload.status || order.status}`,
     ...order.items.map((i) => `${i.name} × ${i.quantity}`),
   ]
@@ -297,6 +298,7 @@ async function renderEvent(row) {
   if (row.event_type === "commandReply")
     return { text: String(p.text).slice(0, 3900) };
   if (row.bot === "orders") {
+    if (p.walletOperationId) return {text:`DIGIONE · Balans əməliyyatı\n${p.customerName} · ${p.customerId}\nDəyişiklik: ${p.delta>0?"+":""}${price(p.delta/100)}\nYeni balans: ${price(p.after/100)}\nID: ${p.walletOperationId}`.slice(0,3900)};
     const o = await orderSummary(pool, p.orderId);
     return o ? { text: orderText(o, p) } : null;
   }

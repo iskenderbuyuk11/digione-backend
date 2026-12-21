@@ -9,6 +9,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { pool, transaction, notification, fail, audit } from "./db.js";
+import { walletHistory } from "./wallet.js";
 import { config, uploadsRoot, uploadUrl } from "./config.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -583,7 +584,7 @@ store.get("/customer/summary", customerOnly, async (req, res) => {
   const customer = req.customer;
   const orders = (
     await pool.query(
-      "SELECT id,number,status,payment_status,total_cents,currency,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+      "SELECT id,number,status,payment_status,payment_method,total_cents,currency,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
       [customer.id],
     )
   ).rows;
@@ -625,12 +626,7 @@ store.get("/customer/summary", customerOnly, async (req, res) => {
         )
       ).rows[0].count,
     ),
-    walletLedger: (
-      await pool.query(
-        "SELECT amount_cents,reason,created_at FROM customer_wallet_ledger WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
-        [customer.id],
-      )
-    ).rows,
+    walletLedger: await walletHistory(customer.id),
     payments: (
       await pool.query(
         "SELECT p.id,p.order_id,p.provider,p.reference,p.amount_cents,p.status,p.verified_at,o.number FROM payments p JOIN orders o ON o.id=p.order_id WHERE o.customer_id=$1 ORDER BY p.verified_at DESC LIMIT 100",
@@ -871,7 +867,7 @@ store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
       : o.payment_status === "refunded"
         ? "Geri ödənildi"
         : "Təsdiqlənməyib") +
-    "</p><p>Bu sifariş xülasəsidir. Fiskal qəbz əvəzi deyil.</p></html>";
+    "</p><p>Ödəniş üsulu: " + (o.payment_method === "wallet" ? "DIGIONE balansı" : o.payment_method === "manual" ? "Bank köçürməsi" : "Ödəniş provayderi") + "</p><p>Bu sifariş xülasəsidir. Fiskal qəbz əvəzi deyil.</p></html>";
   res
     .set({
       "Content-Disposition": 'attachment; filename="DGN-' + o.number + '.html"',
@@ -881,7 +877,16 @@ store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
     .send(html);
 });
 store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
-  const order = await createOrder(req.customer, req.body);
+  let order = await createOrder(req.customer, req.body);
+  if(order.payment_method === "wallet" && order.payment_status === "paid") {
+    try {
+      await transaction(client => fulfill(client,order.id));
+    } catch(error) {
+      // Payment has committed; the existing fulfillment worker retries safely.
+      if(error.status!==409) console.error("Wallet fulfillment retry:",error.code||"internal");
+    }
+    order=(await pool.query("SELECT * FROM orders WHERE id=$1",[order.id])).rows[0];
+  }
   changed();
   res.status(201).json({ order });
 });

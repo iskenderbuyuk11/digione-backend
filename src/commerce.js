@@ -13,6 +13,7 @@ import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
 import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js";
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
+import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -359,6 +360,7 @@ export async function quoteOrder(
     if (sandboxAvailable && (input.gift || Number(input.familyBonus))) fail(422,"Sınaq ödənişində ailə bonusu və hədiyyə istifadə edilmir.");
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
+    const walletBalanceCents = await walletAmount(customer.id, client);
     return {
       items: q.items.map((i) => ({
         id: i.cartKey,
@@ -375,12 +377,13 @@ export async function quoteOrder(
       familyBonusCap: q.family.cap,
       totalCents: q.total,
       currency: "AZN",
+      walletBalanceCents,
       paymentMethods: sandboxAvailable
         ? [{ id: "sandbox", name: "Test ödənişi · simulyasiya" }]
-        : settings.manualPayments &&
-            String(settings.paymentInstructions || "").trim()
-          ? [{ id: "manual", name: "Bank köçürməsi" }]
-          : [],
+        : settings.maintenance ? [] : [
+            ...(settings.manualPayments && String(settings.paymentInstructions || "").trim() ? [{ id: "manual", name: "Bank köçürməsi" }] : []),
+            { id: "wallet", name: "DIGIONE balansı ilə ödə", balanceCents: walletBalanceCents, available: walletBalanceCents >= q.total, shortfallCents: Math.max(0, q.total-walletBalanceCents) },
+          ],
       pendingPaymentMethods: [
         {
           id: "giftcard",
@@ -397,7 +400,7 @@ export async function quoteOrder(
 export async function createOrder(customer, input) {
   if (input?.renewalSubscriptionId !== undefined) {
     if (input.gift || Number(input.familyBonus)) fail(422,"Abunəlik yenilənməsi sabit qiymətlə həyata keçirilir.");
-    return createRenewalOrder(customer, input);
+    return createRenewalOrder(customer, input, payWalletOrder);
   }
   validateCartInput(input);
   const settings = await getConfig("settings");
@@ -405,7 +408,10 @@ export async function createOrder(customer, input) {
     fail(503, "Texniki xidmət zamanı yeni sifariş qəbul edilmir.");
   if (input.paymentMethod === "sandbox")
     fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
+  const useWallet = input.paymentMethod === "wallet";
+  if (input.paymentMethod && !["manual", "wallet"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
   if (
+    !useWallet &&
     (!settings.manualPayments ||
       !String(settings.paymentInstructions || "").trim()) &&
     !(process.env.NODE_ENV === "test" && process.env.PAYMENT_WEBHOOK_SECRET)
@@ -432,6 +438,7 @@ export async function createOrder(customer, input) {
           .trim()
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
+        ...(useWallet ? {paymentMethod:"wallet",expectedTotalCents:input.expectedTotalCents} : {}),
         ...gameAccountFingerprint(input),
         ...checkoutExtensionFingerprint(input),
       }),
@@ -444,10 +451,11 @@ export async function createOrder(customer, input) {
       input.legal,
       client,
     );
-    await client.query(
+    const activeCustomer = await client.query(
       "SELECT id FROM customers WHERE id=$1 AND active FOR UPDATE",
       [customer.id],
     );
+    if (!activeCustomer.rowCount) fail(403,"Hesab aktiv deyil.");
     const previous = (
       await client.query(
         "SELECT * FROM orders WHERE customer_id=$1 AND idempotency_key=$2",
@@ -457,6 +465,7 @@ export async function createOrder(customer, input) {
     if (previous) {
       if (
         previous.renewal_subscription_id ||
+        (previous.payment_method === "wallet") !== useWallet ||
         (previous.request_hash && previous.request_hash !== requestHash)
       )
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
@@ -464,6 +473,7 @@ export async function createOrder(customer, input) {
     }
     const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
+    if(useWallet && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents!==total)) fail(409,"Yekun qiymət dəyişib. Məbləği yenidən yoxlayın.");
     const order = (
       await client.query(
         "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
@@ -475,7 +485,7 @@ export async function createOrder(customer, input) {
           total,
           couponId,
           input.idempotencyKey,
-          settings.manualPayments ? "manual" : "webhook",
+          useWallet ? "wallet" : settings.manualPayments ? "manual" : "webhook",
           bonusCap,
           requestHash,
           loyaltyDiscount,
@@ -565,8 +575,20 @@ export async function createOrder(customer, input) {
         ),
       },
     );
+    if (useWallet) {
+      await payWalletOrder(client, order);
+      return (await client.query("SELECT * FROM orders WHERE id=$1",[order.id])).rows[0];
+    }
     return order;
   });
+}
+
+// Debit and payment confirmation share the checkout transaction. No external
+// callback or administrator can confirm an unfunded wallet order.
+export async function payWalletOrder(client, order) {
+  if (order.payment_method !== "wallet" || order.payment_status !== "unpaid" || order.status !== "pending") fail(409,"Balans ödənişi üçün sifariş uyğun deyil.");
+  await debitWallet(client,order);
+  return confirmPayment(client,order.id,{provider:"wallet",reference:`wallet:${order.id}`,amount:order.total_cents,currency:order.currency});
 }
 
 function sandboxPaymentReceipt(row) {
@@ -821,6 +843,11 @@ export async function confirmPayment(
   if (!order) fail(404, "Sifariş tapılmadı.");
   if (amount !== order.total_cents || currency !== order.currency)
     fail(422, "Ödəniş məbləği və ya valyutası sifarişlə uyğun deyil.");
+  if ((provider === "wallet") !== (order.payment_method === "wallet")) fail(409,"Ödəniş provayderi sifarişin ödəniş üsuluna uyğun deyil.");
+  if (provider === "wallet") {
+    const debit = (await client.query("SELECT 1 FROM customer_wallet_ledger WHERE order_id=$1 AND customer_id=$2 AND operation_type='order_payment' AND amount_cents=$3",[order.id,order.customer_id,-order.total_cents])).rowCount;
+    if (!debit || reference !== `wallet:${order.id}`) fail(409,"Təsdiqlənmiş balans çıxarışı yoxdur.");
+  }
   if (["failed", "refund_pending"].includes(order.status))
     fail(
       409,
@@ -1010,10 +1037,11 @@ export async function refundPayment(client, orderId, reference, actor) {
   ).rows[0];
   if (!order || order.payment_status !== "paid")
     fail(409, "Geri qaytarılacaq təsdiqlənmiş ödəniş yoxdur.");
+  if (order.payment_method === "wallet") await refundWallet(client,order,actor,reference);
   await lockLoyalty(client, order.customer_id);
   await client.query(
-    "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,'manual_refund',$2,$3,$4,'refunded')",
-    [orderId, reference, order.total_cents, order.currency],
+    "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,$2,$3,$4,$5,'refunded')",
+    [orderId, order.payment_method === "wallet" ? "wallet_refund" : "manual_refund", order.payment_method === "wallet" ? `wallet-refund:${order.id}` : reference, order.total_cents, order.currency],
   );
   await client.query(
     "UPDATE orders SET status='refunded',payment_status='refunded',updated_at=now() WHERE id=$1",

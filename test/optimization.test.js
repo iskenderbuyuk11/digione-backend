@@ -393,10 +393,9 @@ test("Optimization: receipt ownership and unavailable payment methods are enforc
   await pool.query(
     `UPDATE entities SET data=data||'{"manualPayments":false}'::jsonb WHERE collection='settings' AND id='main'`,
   );
-  assert.deepEqual(
-    (await quoteOrder(buyer, input(product + "::USD20"))).paymentMethods,
-    [],
-  );
+  const methods=(await quoteOrder(buyer, input(product + "::USD20"))).paymentMethods;
+  assert.deepEqual(methods.map(m=>m.id),["wallet"]);
+  assert.equal(methods[0].available,false);
   await assert.rejects(
     () => createOrder(buyer, input(product + "::USD20")),
     (e) => e.status === 503,

@@ -157,7 +157,7 @@ export async function listCustomerSubscriptions(customerId) {
     )
   ).rows;
 }
-export async function createRenewalOrder(customer, input) {
+export async function createRenewalOrder(customer, input, payWalletOrder) {
   const id = input.renewalSubscriptionId;
   checkId(id);
   if (
@@ -167,10 +167,13 @@ export async function createRenewalOrder(customer, input) {
   )
     fail(422, "Əməliyyat açarı etibarlı deyil.");
   const settings = await getConfig("settings");
+  const useWallet = input.paymentMethod === "wallet";
+  if (input.paymentMethod && !["manual","wallet"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
+  if(useWallet && typeof payWalletOrder !== "function") fail(503,"Ödəniş xidməti əlçatan deyil.");
   if (
     settings.maintenance ||
-    !settings.manualPayments ||
-    !String(settings.paymentInstructions || "").trim()
+    (!useWallet && (!settings.manualPayments ||
+    !String(settings.paymentInstructions || "").trim()))
   )
     fail(503, "Real ödəniş üsulu hazırda aktiv deyil.");
   return transaction(async (client) => {
@@ -180,10 +183,11 @@ export async function createRenewalOrder(customer, input) {
       input.legal,
       client,
     );
-    await client.query(
+    const activeCustomer = await client.query(
       "SELECT id FROM customers WHERE id=$1 AND active FOR UPDATE",
       [customer.id],
     );
+    if(!activeCustomer.rowCount) fail(403,"Hesab aktiv deyil.");
     const s = (
       await client.query(
         "SELECT * FROM product_subscriptions WHERE id=$1 AND customer_id=$2 FOR UPDATE",
@@ -198,23 +202,27 @@ export async function createRenewalOrder(customer, input) {
       )
     ).rows[0];
     if (previous) {
-      if (previous.renewal_subscription_id !== id)
+      if (previous.renewal_subscription_id !== id || (previous.payment_method === "wallet") !== useWallet)
         fail(409, "Əməliyyat açarı artıq istifadə olunub.");
       return previous;
     }
     if (s.status !== "active")
       fail(409, "Bu abunəliyi yeniləmək üçün dəstəyə müraciət edin.");
+    if(useWallet && input.expectedTotalCents!==s.renewal_cents) fail(409,"Yenilənmə məbləği dəyişib. Səhifəni yeniləyin.");
     const pending = (
       await client.query(
         "SELECT * FROM orders WHERE renewal_subscription_id=$1 AND status='pending' AND payment_status='unpaid'",
         [id],
       )
     ).rows[0];
-    if (pending) return pending;
+    if (pending) {
+      if (useWallet) fail(409,"Bu abunəlik üçün artıq bank köçürməsi sifarişi mövcuddur. Əvvəlcə onu tamamlayın və ya ləğv edin.");
+      return pending;
+    }
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id) VALUES($1,$2,$2,$3,'manual',0,$4) RETURNING *",
-        [customer.id, s.renewal_cents, input.idempotencyKey, id],
+        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id) VALUES($1,$2,$2,$3,$5,0,$4) RETURNING *",
+        [customer.id, s.renewal_cents, input.idempotencyKey, id, useWallet ? "wallet" : "manual"],
       )
     ).rows[0];
     await client.query(
@@ -245,6 +253,10 @@ export async function createRenewalOrder(customer, input) {
       title: "Abunəlik yenilənməsi",
       message: `DGN-${order.number} ödəniş gözləyir.`,
     });
+    if(useWallet){
+      await payWalletOrder(client,order);
+      return (await client.query("SELECT * FROM orders WHERE id=$1",[order.id])).rows[0];
+    }
     return order;
   });
 }

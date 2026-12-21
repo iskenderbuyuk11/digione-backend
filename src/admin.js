@@ -20,6 +20,7 @@ import fs from "node:fs/promises";
 import multer from "multer";
 import sharp from "sharp";
 import { pool, transaction, audit, notification, fail } from "./db.js";
+import { walletAmount, walletHistory, adminAdjustWallet } from "./wallet.js";
 import { lockLoyaltyPolicy, notifyPolicyUpgrades } from "./loyalty.js";
 import { uploadsRoot, config } from "./config.js";
 import {
@@ -594,24 +595,23 @@ admin.post(
   "/payments/refund",
   requirePermission("payments", "update"),
   async (req, res) => {
-    if (
-      req.body.confirmed !== true ||
-      String(req.body.reference || "").trim().length < 5
-    )
-      fail(422, "Real geriödəmə təsdiqi və bank istinadı tələb olunur.");
-    await transaction((client) =>
-      refundPayment(
+    if (!uuid(req.body.orderId) || req.body.confirmed !== true || String(req.body.reference || "").trim().length < 5)
+      fail(422, "Geriödəmə təsdiqi və səbəb / bank istinadı tələb olunur.");
+    const walletRefund = await transaction(async (client) => {
+      const order=(await client.query("SELECT payment_method FROM orders WHERE id=$1 FOR UPDATE",[req.body.orderId])).rows[0];
+      await refundPayment(
         client,
         req.body.orderId,
         String(req.body.reference).trim().slice(0, 200),
         req.admin,
-      ),
-    );
+      );
+      return order?.payment_method === "wallet";
+    });
     changed();
     res.json({
       ok: true,
       message:
-        "Real geriödəmə qeydə alındı. Bu əməliyyat bank köçürməsi etmir.",
+        walletRefund ? "Sifariş məbləği müştərinin DIGIONE balansına qaytarıldı." : "Real geriödəmə qeydə alındı. Bu əməliyyat bank köçürməsi etmir.",
     });
   },
 );
@@ -702,7 +702,7 @@ admin.delete(
 admin.get("/customers", requirePermission("customers"), async (req, res) => {
   const { page, limit } = paging(req);
   const rows = await pool.query(
-    "SELECT c.id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,count(*) OVER() AS full_count FROM customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
+    "SELECT c.id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) AS wallet_balance_cents,count(*) OVER() AS full_count FROM customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
     [`%${text(req.query.q)}%`, limit, (page - 1) * limit],
   );
   res.json({
@@ -723,6 +723,8 @@ admin.get(
       )
     ).rows[0];
     if (!row) fail(404, "Müştəri tapılmadı.");
+    row.walletBalanceCents=await walletAmount(row.id);
+    if(can(req.admin,"payments","read") || can(req.admin,"payments","update"))row.walletLedger=await walletHistory(row.id,true);
     row.orders = (
       await pool.query(
         "SELECT id,number,status,payment_status,total_cents,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
@@ -793,6 +795,15 @@ admin.post(
     res.json({ ok: true });
   },
 );
+admin.post("/customers/:id/wallet",requirePermission("customers","update"),requirePermission("payments","update"),async(req,res)=>{
+  const operation=await transaction(async client=>{
+    const actor=(await client.query("SELECT a.id,a.name,a.role_id,r.permissions FROM administrators a JOIN roles r ON r.id=a.role_id WHERE a.id=$1 AND a.active AND NOT a.support_only FOR SHARE OF a,r",[req.admin.id])).rows[0];
+    if(!can(actor,"customers","update")||!can(actor,"payments","update"))fail(403,"Balans redaktəsi üçün səlahiyyət yoxdur.");
+    return adminAdjustWallet(client,req.params.id,req.body,actor);
+  });
+  changed();
+  res.json({operation,walletBalanceCents:Number(operation.balance_after_cents)});
+});
 admin.get("/bonus-ledger", requirePermission("bonus"), async (req, res) => {
   const { page, limit } = paging(req);
   const result = await pool.query(
