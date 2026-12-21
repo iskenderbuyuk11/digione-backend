@@ -5,6 +5,7 @@ import { config } from "./config.js";
 import { pool, fail, transaction, audit } from "./db.js";
 import { requirePermission } from "./modules.js";
 import { changed } from "./events.js";
+import { equal } from "./security.js";
 import { z } from "zod";
 export const defaultMaintenanceMessage =
   "Sayt yenilənir. Daha yaxşı bir təcrübə üçün qısa fasilədəyik.";
@@ -55,6 +56,9 @@ export async function maintenanceConfig(client = pool) {
     enabled: settings.maintenance === true,
     message: settings.maintenanceMessage || defaultMaintenanceMessage,
     version: Number(access.version || 0),
+    sandboxOverlay: access.sandboxOverlay === true && settings.maintenance === true,
+    sandboxOverlaySince: access.sandboxOverlaySince || null,
+    overlayConfigured: !config.sandbox && config.sandboxOverlayKey.length >= 64,
     entries: Array.isArray(access.entries) ? access.entries : [],
   };
 }
@@ -80,6 +84,15 @@ const publicPolicy = (p) => ({
 });
 const edgeReady = () => config.frontendEdgeSecret.length >= 32;
 export const maintenancePublic = Router();
+export const localConnection = req => ["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+// Internal Nginx auth_request, not a browser-controlled mode flag.
+maintenancePublic.get("/sandbox-route", async (req,res)=>{
+  if(config.sandbox || config.sandboxOverlayKey.length<64 || !localConnection(req) ||
+    !equal(req.get("x-digione-overlay-key"),config.sandboxOverlayKey))fail(403,"Forbidden.");
+  const p=await maintenancePolicy(req.ip);
+  const sandbox=p.enabled && p.allowed && p.sandboxOverlay;
+  res.set({"Cache-Control":"no-store","X-Digione-Target":sandbox?"sandbox":"live"}).status(204).end();
+});
 maintenancePublic.get("/status", async (req, res) =>
   res
     .set("Cache-Control", "no-store")
@@ -145,6 +158,7 @@ export function validateDeveloperAccess(body) {
   const parsed = z
     .object({
       enabled: z.boolean(),
+      sandboxOverlay: z.boolean().default(false),
       message: z.string().trim().min(1).max(500),
       version: z.number().int().nonnegative(),
       entries: z.array(entrySchema).max(100),
@@ -223,6 +237,7 @@ developerAdmin.put(
   requirePermission("developer-access", "update"),
   async (req, res) => {
     const value = validateDeveloperAccess(req.body);
+    if(value.sandboxOverlay && (!value.enabled || config.sandbox || config.sandboxOverlayKey.length<64))fail(422,"Test rejimi üçün texniki rejim və server overlay konfiqurasiyası tələb olunur.");
     if (
       value.enabled &&
       config.production &&
@@ -245,7 +260,7 @@ developerAdmin.put(
         fail(409, "Ayarlar başqa sessiyada dəyişib. Səhifəni yeniləyin.");
       await client.query(
         "INSERT INTO entities(collection,id,data) VALUES('developer-access','main',$1) ON CONFLICT(collection,id) DO UPDATE SET data=$1,version=entities.version+1,updated_at=now()",
-        [{ version: value.version + 1, entries: value.entries }],
+        [{ version: value.version + 1, entries: value.entries, sandboxOverlay:value.enabled && value.sandboxOverlay, sandboxOverlaySince:value.enabled && value.sandboxOverlay ? (current.sandboxOverlay&&current.sandboxOverlaySince || new Date().toISOString()) : null }],
       );
       await client.query(
         "UPDATE entities SET data=data||$1::jsonb,version=version+1,updated_at=now() WHERE collection='settings' AND id='main'",
@@ -258,6 +273,7 @@ developerAdmin.put(
       );
       await audit(client, req.admin, "updated", "developer-access", "main", {
         enabled: value.enabled,
+        sandboxOverlay: value.enabled && value.sandboxOverlay,
         entryCount: value.entries.length,
       });
     });

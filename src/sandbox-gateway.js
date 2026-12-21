@@ -60,6 +60,22 @@ const accessLimit = rateLimit({
 });
 export function sandboxGate(req, res, next) {
   if (!config.sandbox) return next();
+  if (
+    req.path === "/__digione_sandbox/telegram" &&
+    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
+  )
+    return next();
+  if (
+    config.sandboxOverlay &&
+    !(
+      ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+        req.socket.remoteAddress,
+      ) &&
+      config.sandboxOverlayKey.length >= 64 &&
+      equal(req.get("x-digione-overlay-key"), config.sandboxOverlayKey)
+    )
+  )
+    return res.status(403).end();
   res.set({
     "Cache-Control": "private, no-store",
     "X-Robots-Tag": "noindex, nofollow, noarchive",
@@ -173,7 +189,10 @@ export class SandboxPaymentProvider extends PaymentProvider {
       )
     ).rows[0];
     if (!s) fail(404, "Ödəniş sessiyası tapılmadı.");
-    await client.query("INSERT INTO sandbox_gateway_trace(session_id,step,status,service,detail) SELECT $1,'payment_page_access','ok','sandbox.provider','Authenticated session status accessed' WHERE NOT EXISTS(SELECT 1 FROM sandbox_gateway_trace WHERE session_id=$1 AND step='payment_page_access')",[s.id]);
+    await client.query(
+      "INSERT INTO sandbox_gateway_trace(session_id,step,status,service,detail) SELECT $1,'payment_page_access','ok','sandbox.provider','Authenticated session status accessed' WHERE NOT EXISTS(SELECT 1 FROM sandbox_gateway_trace WHERE session_id=$1 AND step='payment_page_access')",
+      [s.id],
+    );
     const policy = (
       await client.query(
         "SELECT enabled,scenario,delay_seconds FROM sandbox_gateway_config WHERE singleton",
@@ -183,6 +202,15 @@ export class SandboxPaymentProvider extends PaymentProvider {
       ...s,
       enabled: policy.enabled,
       defaultScenario: policy.scenario,
+      canResolvePending:
+        s.status === "pending" &&
+        s.scenario === "pending" &&
+        !(
+          await client.query(
+            "SELECT 1 FROM sandbox_gateway_events WHERE session_id=$1 AND status='queued' LIMIT 1",
+            [s.id],
+          )
+        ).rowCount,
       scenarios,
     };
   }
@@ -260,32 +288,56 @@ export async function submitGateway(orderId, customerId, input) {
       )
     ).rows[0];
     if (!s) fail(404, "Ödəniş sessiyası tapılmadı.");
+    const resolving =
+      s.status === "pending" &&
+      s.scenario === "pending" &&
+      ["success", "declined", "cancelled", "expired"].includes(input.scenario);
     if (
-      s.status !== "created" ||
+      (!resolving && s.status !== "created") ||
       s.order_status !== "pending" ||
       s.payment_status !== "unpaid" ||
       new Date(s.expires_at) <= new Date()
     )
       return { status: s.status };
     const scenario = input.scenario;
-    await trace(
-      client,
-      s.id,
-      "synthetic_card",
-      "ok",
-      "sandbox.provider",
-      "No card data transmitted.",
-    );
-    await trace(
-      client,
-      s.id,
-      "3ds_challenge",
-      scenario === "secureFailure" ? "failed" : "ok",
-      "sandbox.provider",
-      scenario === "secureFailure"
-        ? "Synthetic 3DS failure."
-        : "Synthetic challenge confirmed.",
-    );
+    if (resolving) {
+      if (
+        (
+          await client.query(
+            "SELECT 1 FROM sandbox_gateway_events WHERE session_id=$1 AND status='queued' LIMIT 1",
+            [s.id],
+          )
+        ).rowCount
+      )
+        return { status: "pending" };
+      await trace(
+        client,
+        s.id,
+        "pending_resolved",
+        "ok",
+        "sandbox.provider",
+        scenario,
+      );
+    } else {
+      await trace(
+        client,
+        s.id,
+        "synthetic_card",
+        "ok",
+        "sandbox.provider",
+        "No card data transmitted.",
+      );
+      await trace(
+        client,
+        s.id,
+        "3ds_challenge",
+        scenario === "secureFailure" ? "failed" : "ok",
+        "sandbox.provider",
+        scenario === "secureFailure"
+          ? "Synthetic 3DS failure."
+          : "Synthetic challenge confirmed.",
+      );
+    }
     if (["providerError", "unavailable"].includes(scenario)) {
       await trace(
         client,

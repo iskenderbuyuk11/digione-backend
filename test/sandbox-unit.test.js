@@ -144,4 +144,95 @@ test("checkout UI uses readonly synthetic outputs and mobile sizing", async () =
   });
   assert.ok(mobile);
 });
+test("developer overlay requires authenticated loopback proxy in addition to staff access", () => {
+  const old = { ...config };
+  try {
+    config.sandboxOverlay = true;
+    config.sandboxOverlayKey = crypto.randomBytes(32).toString("hex");
+    config.origin =
+      config.apiOrigin =
+      config.supportOrigin =
+      config.streamerOrigin =
+        "https://digione.az";
+    config.sandboxOverlay = false;
+    assert.throws(() => checkConfig(), /LIVE hostname/);
+    config.sandboxOverlay = true;
+    checkConfig();
+    const req = {
+      path: "/checkout",
+      hostname: "digione.az",
+      secure: true,
+      socket: { remoteAddress: "127.0.0.1" },
+      get: (k) =>
+        ({
+          authorization:
+            "Basic " +
+            Buffer.from("sandbox:" + config.sandboxAccessSecret).toString(
+              "base64",
+            ),
+          "x-digione-overlay-key": config.sandboxOverlayKey,
+        })[k],
+    };
+    let status = 0,
+      passed = false;
+    const res = {
+      set() {
+        return this;
+      },
+      status(n) {
+        status = n;
+        return this;
+      },
+      end() {},
+    };
+    sandboxGate(
+      {
+        ...req,
+        get: (k) => (k === "x-digione-overlay-key" ? "fake" : req.get(k)),
+      },
+      res,
+      () => {
+        passed = true;
+      },
+    );
+    assert.equal(status, 403);
+    assert.equal(passed, false);
+    sandboxGate(
+      { ...req, socket: { remoteAddress: "203.0.113.9" } },
+      res,
+      () => {
+        passed = true;
+      },
+    );
+    assert.equal(passed, false);
+    sandboxGate(req, res, () => {
+      passed = true;
+    });
+    assert.equal(passed, true);
+  } finally {
+    Object.assign(config, old);
+  }
+});
+test("Telegram test bridge signature rejects tampering and expired signed requests", async () => {
+  const { bridgeSignature, signedBridgeRequest } =
+    await import("../src/sandbox-telegram-bridge.js");
+  const original = config.sandboxOverlayKey;
+  try {
+    config.sandboxOverlayKey = crypto.randomBytes(32).toString("hex");
+    const ts = Math.floor(Date.now() / 1000),
+      body = JSON.stringify({ command: "/orders", requestId: "unit:1" });
+    const signature = bridgeSignature(body, ts);
+    assert.ok(signedBridgeRequest(body, ts, signature));
+    assert.equal(
+      signedBridgeRequest(body.replace("/orders", "/status"), ts, signature),
+      false,
+    );
+    assert.equal(
+      signedBridgeRequest(body, ts - 61, bridgeSignature(body, ts - 61)),
+      false,
+    );
+  } finally {
+    config.sandboxOverlayKey = original;
+  }
+});
 test.after(() => pool.end());

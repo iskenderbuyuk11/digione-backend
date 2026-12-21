@@ -212,6 +212,32 @@ test(
         );
       });
       await t.test(
+        "pending checkout can be resolved exactly once",
+        async () => {
+          const o = await create(a, "qa-auto");
+          assert.equal((await submit(a, o.id, "pending")).status, 202);
+          await runGatewayJobs();
+          assert.equal((await get(o.id)).payment_status, "unpaid");
+          assert.equal(
+            (await sandboxProvider.status(o.id, a.id)).canResolvePending,
+            true,
+          );
+          assert.equal((await submit(a, o.id, "success")).status, 202);
+          assert.equal((await submit(a, o.id, "success")).status, 202);
+          await runGatewayJobs();
+          assert.equal((await get(o.id)).status, "completed");
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int AS n FROM payments WHERE order_id=$1",
+                [o.id],
+              )
+            ).rows[0].n,
+            1,
+          );
+        },
+      );
+      await t.test(
         "checkout idempotency, replay, stock, bonus, refund and signed HTTP callback",
         async () => {
           const key = crypto.randomUUID(),

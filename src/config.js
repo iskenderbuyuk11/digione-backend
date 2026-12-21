@@ -29,6 +29,8 @@ export const backupsRoot = path.resolve(
 );
 export const config = {
   sandbox: sandboxMode,
+  sandboxOverlay: sandboxMode && process.env.SANDBOX_DEVELOPER_OVERLAY === "true",
+  sandboxOverlayKey: process.env.SANDBOX_OVERLAY_SHARED_KEY || "",
   production: process.env.NODE_ENV === "production",
   rewardsParticipation: process.env.REWARDS_PARTICIPATION_ENABLED === "true",
   frontendEdgeSecret: process.env.FRONTEND_EDGE_SECRET || "",
@@ -84,8 +86,14 @@ export function checkConfig() {
     if(config.production && (config.host!=="127.0.0.1" || config.port===4173))throw new Error("Sandbox must use a separate loopback port.");
     if (config.adminHostname || config.apiOrigin !== config.origin || config.supportOrigin !== config.origin || config.streamerOrigin !== config.origin)
       throw new Error("Sandbox requires a single isolated origin and no LIVE admin hostname.");
-    if (["digione.az","www.digione.az","api.digione.az","supportadmin.digione.az","streamer.digione.az"].includes(new URL(config.origin).hostname))
-      throw new Error("Sandbox cannot use a LIVE hostname.");
+    const hostname = new URL(config.origin).hostname;
+    if(config.sandboxOverlay){
+      if(hostname !== "digione.az" || config.sandboxOverlayKey.length < 64 ||
+          /GENERATE|REPLACE/i.test(config.sandboxOverlayKey) ||
+          [config.webhookSecret,config.sessionSecret,config.inventoryKey,config.setupToken,config.sandboxAccessSecret].includes(config.sandboxOverlayKey))
+        throw new Error("Developer overlay needs digione.az, a separate proxy key and isolated credentials.");
+    } else if (["digione.az","www.digione.az","api.digione.az","supportadmin.digione.az","streamer.digione.az"].includes(hostname))
+      throw new Error("Sandbox cannot use a LIVE hostname outside the explicit developer overlay.");
   }
   if (config.adminHostname && !validAdminHostname(config.adminHostname))
     throw new Error("ADMIN_HOSTNAME etibarlı deyil.");

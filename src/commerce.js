@@ -377,7 +377,7 @@ export async function quoteOrder(
       familyBonusCap: q.family.cap,
       totalCents: q.total,
       currency: "AZN",
-      paymentMethods: config.sandbox ? ((await gatewayEnabled(client)) ? [{ id: "sandbox", name: "DIGIONE Sandbox" }] : []) : sandboxAvailable
+      paymentMethods: config.sandbox ? ((await gatewayEnabled(client)) ? [{ id: "sandbox", name: config.sandboxOverlay ? "Test ödənişi" : "DIGIONE Sandbox" }] : []) : sandboxAvailable
         ? [{ id: "sandbox", name: "Test ödənişi · simulyasiya" }]
         : settings.manualPayments &&
             String(settings.paymentInstructions || "").trim()

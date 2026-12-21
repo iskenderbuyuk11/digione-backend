@@ -22,7 +22,9 @@
     "restore:drill": "node scripts/restore-drill.mjs",
     "sandbox:init": "node scripts/sandbox.mjs init",
     "sandbox:start": "node scripts/sandbox.mjs start",
-    "sandbox:reset": "node scripts/sandbox.mjs reset"
+    "sandbox:reset": "node scripts/sandbox.mjs reset",
+    "sandbox:catalog-export": "node scripts/sandbox-catalog.mjs export",
+    "sandbox:catalog-import": "node scripts/sandbox-catalog.mjs import"
   },
   "dependencies": {
     "argon2": "^0.45.2",

@@ -31,11 +31,13 @@ import { streamer } from "./streamer.js";
 import {maintenancePublic,maintenanceGuard,maintenancePolicy} from './developer-access.js';
 import { recordAdminSecurityEvent, trustedProxy, trustedProxyAddresses } from "./admin-security.js";
 import { sandboxGate } from "./sandbox-gateway.js";
+import { sandboxTelegramInternal } from "./sandbox-telegram-bridge.js";
 import { adminHostBoundary, adminSiteRouter, apiLimit } from "./admin-site.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.use(sandboxGate);
+  if(config.sandbox)app.use("/__digione_sandbox/telegram",sandboxTelegramInternal);
   app.use(observeRequest);
   app.use((req, res, next) => {
     res.locals.cspNonce = crypto.randomBytes(18).toString("base64");
@@ -135,7 +137,7 @@ export function createApp() {
       maxAge: 3600000,
       index: false,
       setHeaders: (res) => {
-        if (/^[a-f0-9]{12,64}$/.test(String(res.req.query.v || "")))
+        if (!config.sandboxOverlay && /^[a-f0-9]{12,64}$/.test(String(res.req.query.v || "")))
           res.set("Cache-Control", "public, max-age=31536000, immutable");
       },
     }),
@@ -282,6 +284,9 @@ export function createApp() {
     }
     if (config.sandbox) html = html.replaceAll(/https:\/\/(?:www\.|api\.)?digione\.az(?=\/)/g, config.origin)
       .replace("<html ", '<html data-sandbox="true" ');
+    if (config.sandboxOverlay) {
+      html = html.replace(/<body\b[^>]*>/i, '$&<div role="status" style="position:relative;z-index:1000;padding:8px;text-align:center;background:#ffdc00;color:#171717;font:bold 12px system-ui">TEST REJİMİ · Real ödəniş və çatdırılma yoxdur</div>');
+    }
     const data = await publicData();
     const req = res.req;
     const privatePage = req.hostname !== new URL(config.origin).hostname;
