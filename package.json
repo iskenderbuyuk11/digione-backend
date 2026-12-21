@@ -19,12 +19,7 @@
     "build:frontend": "node scripts/build-frontend.mjs",
     "build:admin": "node scripts/build-admin.mjs",
     "prerender": "node scripts/prerender.mjs",
-    "restore:drill": "node scripts/restore-drill.mjs",
-    "sandbox:init": "node scripts/sandbox.mjs init",
-    "sandbox:start": "node scripts/sandbox.mjs start",
-    "sandbox:reset": "node scripts/sandbox.mjs reset",
-    "sandbox:catalog-export": "node scripts/sandbox-catalog.mjs export",
-    "sandbox:catalog-import": "node scripts/sandbox-catalog.mjs import"
+    "restore:drill": "node scripts/restore-drill.mjs"
   },
   "dependencies": {
     "argon2": "^0.45.2",

@@ -2,7 +2,7 @@ import {validateLegal,pendingLegal,legalError} from './legal-core.js';
 import { supportSettings, requireSupport } from "./support-settings.js";
 import crypto from "node:crypto";
 import { pool, transaction, fail } from "./db.js";
-import { hash, hmac, equal, customerSessionCookie } from "./security.js";
+import { hash, hmac, equal } from "./security.js";
 import { can } from "./modules.js";
 import { config } from "./config.js";
 
@@ -78,11 +78,11 @@ export async function visitorIdentity(req, res) {
 export async function socketIdentity(cookies, kind) {
   if (kind === "operator") return supportIdentity(cookies);
   if (kind === "customer") {
-    if (!/^[a-f\d]{64}$/i.test(cookies[customerSessionCookie()] || "")) return null;
+    if (!/^[a-f\d]{64}$/i.test(cookies.dg_customer || "")) return null;
     const row = (
       await pool.query(
         "SELECT c.id,c.name,c.avatar FROM sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=$1 AND s.expires_at>now() AND c.active",
-        [hash(cookies[customerSessionCookie()])],
+        [hash(cookies.dg_customer)],
       )
     ).rows[0];
     return row ? { ...row, kind: "customer" } : null;

@@ -61,17 +61,15 @@ const cookieOptions = {
   path: "/",
 };
 const adminCsrfCookie = "__Host-dg_admin_csrf";
-export const customerSessionCookie = () => config.sandboxOverlay ? "dg_test_customer" : "dg_customer";
-const customerCsrfCookie = () => config.sandboxOverlay ? "dg_test_csrf" : "dg_csrf";
 export const adminSessionCookie = (req) =>
-  req.adminSite ? "__Host-dg_admin" : config.sandboxOverlay ? "dg_test_admin" : "dg_admin";
+  req.adminSite ? "__Host-dg_admin" : "dg_admin";
 export const adminTokenHash = (req, value) =>
   hash(req.adminSite ? `admin:${config.adminHostname}:${value}` : value);
 const csrfSignature = (req, payload) =>
   hmac(req.adminSite ? `admin-csrf:${config.adminHostname}:${payload}` : payload);
 
 export function csrfToken(req, res) {
-  const name = req.adminSite ? adminCsrfCookie : customerCsrfCookie();
+  const name = req.adminSite ? adminCsrfCookie : "dg_csrf";
   let token = req.cookies?.[name];
   if (!verifyCsrf(req, token)) {
     const payload = `${Date.now()}.${random()}`;
@@ -97,13 +95,13 @@ function verifyCsrf(req, token) {
 }
 export function csrf(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  if (req.path === "/payments/webhook" || (config.sandbox && req.path === "/payments/sandbox/webhook")) return next();
+  if (req.path === "/payments/webhook") return next();
   const origin = req.get("origin");
   if (req.adminSite ? origin !== "https://" + config.adminHostname :
       origin && !trustedOrigins().has(origin))
     return next(new HttpError(403, "Sorğunun mənbəyi etibarlı deyil."));
   const token = req.get("x-csrf-token");
-  if (!verifyCsrf(req, token) || !equal(token, req.cookies[req.adminSite ? adminCsrfCookie : customerCsrfCookie()]))
+  if (!verifyCsrf(req, token) || !equal(token, req.cookies[req.adminSite ? adminCsrfCookie : "dg_csrf"]))
     return res.status(403).json({
       error: "Sessiya yoxlamasının vaxtı bitib. Yenidən yoxlayın.",
       code: "CSRF_INVALID",
@@ -113,7 +111,7 @@ export function csrf(req, res, next) {
 export async function identities(req, res, next) {
   for (const kind of ["admin", "customer"]) {
     if (kind === "admin" ? req.adminAllowed === false : req.adminSite) continue;
-    const token = req.cookies[kind === "admin" ? adminSessionCookie(req) : customerSessionCookie()];
+    const token = req.cookies[kind === "admin" ? adminSessionCookie(req) : "dg_customer"];
     if (!token || token.length !== 64) continue;
     const query =
       kind === "admin"
@@ -148,7 +146,7 @@ export async function createSession(
     [kind === "admin" ? adminTokenHash(res.req, token) : hash(token), id, days, kind === "admin" && mfaVerified],
   );
   const privateAdmin = kind === "admin" && res.req.adminSite;
-  res.cookie(kind === "admin" ? adminSessionCookie(res.req) : customerSessionCookie(), token, {
+  res.cookie(kind === "admin" ? adminSessionCookie(res.req) : "dg_customer", token, {
     ...cookieOptions,
     ...(privateAdmin ? { secure: true, sameSite: "strict" } : {}),
     ...(kind === "admin" || remember ? { maxAge: days * 86400000 } : {}),
@@ -156,7 +154,7 @@ export async function createSession(
   return token;
 }
 export async function logout(req, res, kind) {
-  const name = kind === "admin" ? adminSessionCookie(req) : customerSessionCookie();
+  const name = kind === "admin" ? adminSessionCookie(req) : "dg_customer";
   if (req.cookies[name])
     await pool.query("DELETE FROM sessions WHERE token_hash=$1", [
       kind === "admin" ? adminTokenHash(req, req.cookies[name]) : hash(req.cookies[name]),

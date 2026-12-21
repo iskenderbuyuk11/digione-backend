@@ -2,11 +2,8 @@ node_modules/
 .env
 .env.*
 !.env.example
-!.env.sandbox.example
 .runtime/
 uploads/
-uploads-sandbox/
-backups-sandbox/
 backups/
 coverage/
 hosting/

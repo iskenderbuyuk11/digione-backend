@@ -1,5 +1,3 @@
-import { config } from "./config.js";
-import { gatewayEnabled, createGatewaySession } from "./sandbox-gateway.js";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig } from "./security.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
@@ -170,9 +168,9 @@ export async function createRenewalOrder(customer, input) {
     fail(422, "Əməliyyat açarı etibarlı deyil.");
   const settings = await getConfig("settings");
   if (
-    config.sandbox ? !(await gatewayEnabled()) : (settings.maintenance ||
+    settings.maintenance ||
     !settings.manualPayments ||
-    !String(settings.paymentInstructions || "").trim())
+    !String(settings.paymentInstructions || "").trim()
   )
     fail(503, "Real ödəniş üsulu hazırda aktiv deyil.");
   return transaction(async (client) => {
@@ -215,8 +213,8 @@ export async function createRenewalOrder(customer, input) {
     if (pending) return pending;
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id) VALUES($1,$2,$2,$3,$5,0,$4) RETURNING *",
-        [customer.id, s.renewal_cents, input.idempotencyKey, id, config.sandbox ? "sandbox" : "manual"],
+        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id) VALUES($1,$2,$2,$3,'manual',0,$4) RETURNING *",
+        [customer.id, s.renewal_cents, input.idempotencyKey, id],
       )
     ).rows[0];
     await client.query(
@@ -247,7 +245,6 @@ export async function createRenewalOrder(customer, input) {
       title: "Abunəlik yenilənməsi",
       message: `DGN-${order.number} ödəniş gözləyir.`,
     });
-    if (config.sandbox) await createGatewaySession(client, order);
     return order;
   });
 }

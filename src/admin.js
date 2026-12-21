@@ -1,4 +1,3 @@
-import { sandboxAdmin } from "./sandbox-gateway.js";
 import { subscriptionAdmin } from "./product-subscriptions.js";
 import { extensionsAdmin } from "./extensions-admin.js";
 import { productSlug } from "./catalog-core.js";
@@ -59,7 +58,6 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
-admin.use("/sandbox-gateway", sandboxAdmin);
 admin.use("/extensions", extensionsAdmin);
 admin.use("/product-subscriptions", subscriptionAdmin);
 admin.use("/developer-access", developerAdmin);
@@ -78,7 +76,7 @@ const text = (value) => String(value || "").slice(0, 200);
 const uuid = (value) => /^[a-f0-9-]{36}$/i.test(value);
 admin.get("/meta", async (req, res) =>
   res.json({
-    environment: config.sandbox ? "sandbox" : process.env.NODE_ENV === "test" ? "test" : "local",
+    environment: process.env.NODE_ENV === "test" ? "test" : "local",
     modules: modules.filter((m) => can(req.admin, m.id)),
     roles: can(req.admin, "administrators")
       ? (await pool.query("SELECT * FROM roles ORDER BY protected DESC,name"))
@@ -596,7 +594,6 @@ admin.post(
   "/payments/refund",
   requirePermission("payments", "update"),
   async (req, res) => {
-    if(config.sandbox) fail(403, "Use Sandbox signed refund simulator.");
     if (
       req.body.confirmed !== true ||
       String(req.body.reference || "").trim().length < 5

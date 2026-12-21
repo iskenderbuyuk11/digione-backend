@@ -1,10 +1,9 @@
 import crypto from "node:crypto";
-import { config } from "./config.js";
 import { fail } from "./db.js";
 import { hmac } from "./security.js";
 
 export const pubgLookupReady = () =>
-  config.sandbox || process.env.PUBG_LOOKUP_PROVIDER === "volsever" &&
+  process.env.PUBG_LOOKUP_PROVIDER === "volsever" &&
   !!process.env.PUBG_LOOKUP_API_KEY;
 // Stored category metadata identifies ID top-ups; subscriptions and codes do not need an ID.
 export function pubgIdRequired(product, categories) {
@@ -72,8 +71,6 @@ export async function lookupPubg(value, customerId = null) {
       "Oyunçu yoxlama xidməti qoşulmayıb. ID təsdiqlənənədək sifariş vermək mümkün deyil.",
     );
   let response, result;
-  if (config.sandbox) result={status:true,code:200,data:{username:"SANDBOX-"+id.slice(-6),user_id:id}};
-  else {
   try {
     response = await fetch(
       "https://gate.volsever.com/proxy/api/game/pubg-mobile-global?id=" +
@@ -111,7 +108,6 @@ export async function lookupPubg(value, customerId = null) {
       "Oyunçu yoxlamasından etibarlı cavab alınmadı. Yenidən yoxlayın.",
     );
   }
-  }
   if (
     result?.status !== true ||
     result.code !== 200 ||
@@ -132,7 +128,7 @@ export async function lookupPubg(value, customerId = null) {
       customerId,
       issued,
       expires: issued + 10 * 60000,
-      provider: config.sandbox ? "sandbox" : "volsever",
+      provider: "volsever",
     }),
   ).toString("base64url");
   return {

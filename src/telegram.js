@@ -1,6 +1,5 @@
 import { pool, transaction, audit } from "./db.js";
 import { config } from "./config.js";
-import { sandboxTelegramRequest } from "./sandbox-telegram-bridge.js";
 import { extensionPolicy, uuidPattern } from "./commerce-extensions.js";
 import { publicData } from "./storefront.js";
 import { effective, changeOrder } from "./commerce.js";
@@ -8,11 +7,6 @@ import { can } from "./modules.js";
 import { changed } from "./events.js";
 
 export function telegramConfig(bot, env = process.env) {
-  if(config.sandbox) {
-    const token=env.SANDBOX_TELEGRAM_BOT_TOKEN,chatId=env.SANDBOX_TELEGRAM_TEST_CHAT_ID;
-    const external=/^\d+:[A-Za-z0-9_-]{20,}$/.test(token||"") && /^-?\d{1,20}$/.test(chatId||"");
-    return {token,chatId,users:{},ready:true,simulated:!external};
-  }
   const token =
     bot === "catalog"
       ? env.TELEGRAM_CATALOG_BOT_TOKEN
@@ -266,7 +260,7 @@ export async function scanTelegramCatalog(dataProvider = publicData) {
     );
   });
 }
-export async function orderSummary(client, idOrNumber) {
+async function orderSummary(client, idOrNumber) {
   const id = String(idOrNumber || ""),
     isUuid = uuidPattern.test(id),
     number = id.replace(/^DGN-/i, "");
@@ -286,7 +280,7 @@ export async function orderSummary(client, idOrNumber) {
   ).rows;
   return order;
 }
-export function orderText(order, payload = {}) {
+function orderText(order, payload = {}) {
   return [
     `DIGIONE · DGN-${order.number}`,
     `${order.name} · ${order.customer_id}`,
@@ -300,9 +294,8 @@ export function orderText(order, payload = {}) {
 }
 async function renderEvent(row) {
   const p = row.payload;
-  if (row.event_type === "commandReply" ||
-      (!config.sandbox && row.bot==="orders" && row.event_key.startsWith("sandbox-test-notice:") && typeof p.sandboxText==="string"))
-    return { text: String(p.sandboxText || p.text).slice(0, 3900) };
+  if (row.event_type === "commandReply")
+    return { text: String(p.text).slice(0, 3900) };
   if (row.bot === "orders") {
     const o = await orderSummary(pool, p.orderId);
     return o ? { text: orderText(o, p) } : null;
@@ -347,14 +340,6 @@ export async function drainTelegram(
     const current = await extensionPolicy(
       bot === "catalog" ? "telegram-catalog" : "telegram-orders",
     );
-    if(!config.sandbox && row.event_key.startsWith("sandbox-test-notice:")){
-      const {maintenanceConfig}=await import("./developer-access.js");
-      const m=await maintenanceConfig();
-      if(!m.enabled||!m.sandboxOverlay){
-        await pool.query("UPDATE telegram_outbox SET status='skipped',last_error='sandbox_disabled' WHERE id=$1",[row.id]);
-        continue;
-      }
-    }
     if (
       !current.enabled ||
       !current[row.event_type === "commandReply" ? "commands" : row.event_type]
@@ -381,14 +366,6 @@ export async function drainTelegram(
         [row.id],
       );
       continue;
-    }
-    if(config.sandbox) {
-      content.text="[SANDBOX] "+content.text;
-      if(cfg.simulated){
-        await pool.query("UPDATE telegram_outbox SET status='sent',sent_at=now(),last_error='sandbox_simulated' WHERE id=$1",[row.id]);
-        sent++;
-        continue;
-      }
     }
     const sendText = () =>
       telegramRequest(
@@ -487,16 +464,7 @@ export async function processTelegramUpdate(update, cfg) {
           command = raw.split("@")[0].toLowerCase();
         await client.query("SAVEPOINT telegram_command");
         try {
-          if (!config.sandbox && /^TST-DGN-/i.test(number||"") && ["/order","/accept","/status"].includes(command)) {
-            if(actor?.role_id!=="super_admin" || (command!=="/order" && !can(actor,"orders","update")))
-              reply="Test sifarişinə icazə yoxdur.";
-            else {
-              try{
-                const result=await sandboxTelegramRequest({requestId:"telegram:"+updateId,command,number,status,note:note.join(" "),staffId:actor.id},client);
-                reply=result?.text||"Test rejimi aktiv deyil.";
-              }catch{reply="[TEST] Sandbox bağlantısı uğursuzdur.";}
-            }
-          } else if (command === "/orders") {
+          if (command === "/orders") {
             const rows = (
               await client.query(
                 "SELECT number,status,payment_status,total_cents FROM orders ORDER BY created_at DESC LIMIT 8",
@@ -510,12 +478,6 @@ export async function processTelegramUpdate(update, cfg) {
                   )
                   .join("\n")
               : "Sifariş yoxdur.";
-            if(!config.sandbox && actor?.role_id==="super_admin"){
-              try{
-                const test=await sandboxTelegramRequest({requestId:"telegram:"+updateId,command:"/orders",staffId:actor.id},client);
-                if(test?.text)reply+="\n\n"+test.text;
-              }catch{reply+="\n[TEST] Sandbox bağlantısı uğursuzdur.";}
-            }
           } else if (command === "/order") {
             const o = await orderSummary(client, number);
             reply = o ? orderText(o) : "Sifariş tapılmadı.";
@@ -645,19 +607,7 @@ export async function runTelegramJobs() {
     await scanTelegramCatalog().catch((e) =>
       console.error("Telegram catalog scan:", e.code || "internal"),
     );
-    if (!config.sandbox && config.sandboxOverlayKey.length>=64) {
-      try{
-        const policy=await extensionPolicy("telegram-orders");
-        if(policy.enabled && telegramConfig("orders").ready){
-          const response=await sandboxTelegramRequest({requestId:"notices:"+Date.now(),command:"/notices"});
-          for(const n of response?.notices||[]){
-            if(!["newOrder","statusChange"].includes(n.eventType)||!policy[n.eventType])continue;
-            await enqueueTelegram(pool,"orders","sandbox-test-notice:"+n.key,n.eventType,{sandboxText:n.text});
-          }
-        }
-      }catch(error){console.error("Sandbox order notification bridge:",error.code||"internal");}
-    }
-    if (!config.sandbox) await pollTelegramOrders().catch((e) =>
+    await pollTelegramOrders().catch((e) =>
       console.error("Telegram orders polling:", e.code || "internal"),
     );
     for (const bot of ["orders", "catalog"])

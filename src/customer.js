@@ -10,7 +10,6 @@ import { z } from "zod";
 import { pool, transaction, audit, fail } from "./db.js";
 import {
   customerOnly,
-  customerSessionCookie,
   passwordHash,
   passwordValid,
   verifyPassword,
@@ -215,7 +214,7 @@ customerDashboard.post("/password", securityLimit, async (req, res) => {
     ]);
     await client.query(
       "DELETE FROM sessions WHERE customer_id=$1 AND token_hash<>$2",
-      [req.customer.id, hash(req.cookies[customerSessionCookie()])],
+      [req.customer.id, hash(req.cookies.dg_customer)],
     );
     await audit(
       client,
