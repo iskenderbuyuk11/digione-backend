@@ -37,6 +37,7 @@ before(async () => {
   await pool.query(await fs.readFile(new URL("../migrations/001_core.sql",import.meta.url),"utf8"));
   const legacy = (await pool.query("INSERT INTO customers(name,email,password_hash) VALUES('Legacy A','a@test.invalid','unused'),('Legacy B','b@test.invalid','unused') RETURNING id")).rows;
   await pool.query(await fs.readFile(new URL("../migrations/042_public_customer_leaderboard.sql",import.meta.url),"utf8"));
+  await pool.query(await fs.readFile(new URL("../migrations/043_customer_profile.sql",import.meta.url),"utf8"));
   const migrated = (await pool.query("SELECT id,public_id FROM customers ORDER BY public_id")).rows;
   assert.deepEqual(new Set(migrated.map(c=>c.id)),new Set(legacy.map(c=>c.id)));
   assert.deepEqual(migrated.map(c=>c.public_id),["100001","100002"]);
@@ -106,4 +107,46 @@ test("a numeric gift recipient resolves to the existing UUID without changing th
   const gift=await transaction(c=>validateGift(customers[0],{mode:"account",recipientId:customers[1].public_id},[{delivery:"automatic"}],c));
   assert.equal(gift.recipientId,customers[1].id);
   await assert.rejects(()=>transaction(c=>validateGift(customers[0],{mode:"account",recipientId:customers[0].public_id},[{delivery:"automatic"}],c)));
+});
+
+test("owner saves split names and frame, email changes require a password and invalidate verification", async () => {
+  const { passwordHash } = await import("../src/security.js");
+  const password = randomUUID();
+  const id = customers[0].id;
+  await pool.query("UPDATE customers SET password_hash=$2,email_verified_at=now() WHERE id=$1",[id,await passwordHash(password)]);
+  const current = async () => (await buyer.get("/api/customer/summary").expect(200)).body.customer;
+  const patch = data => buyer.patch("/api/customer/profile").set("Origin",config.origin).set("X-CSRF-Token",csrf).send(data);
+  const before = await current();
+  assert.deepEqual([before.first_name,before.last_name,before.avatar_frame],["Ayla","Test","none"]);
+  const data = { firstName:"Ayla Nur", lastName:"Test", phone:"", email:before.email, avatarFrame:"strike" };
+  await patch({...data,avatarFrame:"other"}).expect(422);
+  await patch({...data,firstName:" "}).expect(422);
+  await patch({...data,id:customers[1].id}).expect(200);
+  const saved = await current();
+  assert.equal(saved.name,"Ayla Nur Test");
+  assert.equal(saved.first_name,"Ayla Nur");
+  assert.equal(saved.avatar_frame,"strike");
+  assert.ok(saved.email_verified_at);
+  assert.equal((await pool.query("SELECT avatar_frame FROM customers WHERE id=$1",[customers[1].id])).rows[0].avatar_frame,"none");
+  const email = randomUUID()+"@test.invalid";
+  const requestReset = () => pool.query("INSERT INTO customer_password_resets(token_hash,customer_id) VALUES($1,$2)",[hash(randomUUID()),id]);
+  const resets = async () => (await pool.query("SELECT 1 FROM customer_password_resets WHERE customer_id=$1",[id])).rowCount;
+  await requestReset();
+  await patch({...data,email,currentPassword:"invalid"}).expect(422);
+  assert.equal((await current()).email,before.email);
+  assert.equal(await resets(),1);
+  await patch({...data,email,currentPassword:password}).expect(200);
+  assert.equal((await current()).email_verified_at,null);
+  assert.equal(await resets(),0);
+  await patch({name:"Ayla New",email,phone:"+994501234567"}).expect(200);
+  const legacy = await current();
+  assert.deepEqual([legacy.first_name, legacy.last_name, legacy.avatar_frame],["Ayla","New","strike"]);
+  await requestReset();
+  const otherSession = await session("customer",id);
+  const newPassword = randomUUID();
+  await buyer.post("/api/customer/password").set("Origin",config.origin).set("X-CSRF-Token",csrf)
+    .send({currentPassword:password,newPassword,confirmPassword:newPassword}).expect(200);
+  assert.equal(await resets(),0);
+  await otherSession.get("/api/customer/summary").expect(401);
+  assert.equal((await current()).id,id);
 });

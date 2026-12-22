@@ -120,21 +120,28 @@ function filters(req) {
   };
 }
 customerDashboard.patch("/profile", securityLimit, async (req, res) => {
+  const split = req.body?.firstName !== undefined || req.body?.lastName !== undefined;
+  const part = z.string().trim().max(120).transform(v => v.replace(/\s+/g, " "));
   const schema = z.object({
-    name: z.string().trim().min(3).max(120),
-    email: z
-      .email()
-      .max(254)
-      .transform((v) => v.trim().toLowerCase()),
-    phone: z
-      .string()
-      .trim()
-      .regex(/^\+\d{7,15}$/),
+    ...(split
+      ? { firstName: part.pipe(z.string().min(1)), lastName: part }
+      : { name: z.string().trim().min(3).max(120) }),
+    avatarFrame: z.enum(["none", "strike", "orbit", "pixel", "royal"]).optional(),
+    email: z.email().max(254).transform(v => v.toLowerCase()),
+    phone: z.string().trim().regex(/^\+\d{7,15}$/).or(z.literal("")),
+  }).superRefine((data, ctx) => {
+    if (!split) return;
+    const display = [data.firstName, data.lastName].filter(Boolean).join(" ");
+    if (display.length < 3 || display.length > 120)
+      ctx.addIssue({ code: "custom", path: ["firstName"], message: "name" });
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     const labels = {
+      firstName: "Adı daxil edin. Ad və soyad birlikdə 3–120 simvol olmalıdır.",
+      lastName: "Soyad 120 simvoldan uzun ola bilməz.",
       name: "Ad və soyad 3–120 simvol olmalıdır.",
+      avatarFrame: "Etibarlı çərçivə seçin.",
       email: "Düzgün e-poçt daxil edin.",
       phone: "Telefonu ölkə kodu ilə daxil edin: +994501234567.",
     };
@@ -153,10 +160,12 @@ customerDashboard.patch("/profile", securityLimit, async (req, res) => {
       );
       const current = (
         await client.query(
-          "SELECT email,password_hash FROM customers WHERE id=$1 FOR UPDATE",
+          "SELECT email,phone,password_hash FROM customers WHERE id=$1 FOR UPDATE",
           [req.customer.id],
         )
       ).rows[0];
+      if (!parsed.data.phone && current.phone)
+        fail(422, "Telefon nömrəsini ölkə kodu ilə daxil edin.");
       if (
         parsed.data.email !== current.email &&
         !(await verifyPassword(req.body.currentPassword, current.password_hash))
@@ -172,22 +181,25 @@ customerDashboard.patch("/profile", securityLimit, async (req, res) => {
         ).rowCount
       )
         fail(409, "Bu e-poçt artıq istifadə olunur.");
+      const { firstName, lastName, name, email, phone, avatarFrame } = parsed.data;
+      const display = split ? [firstName, lastName].filter(Boolean).join(" ") : name;
       await client.query(
-        "UPDATE customers SET name=$2,email=$3,phone=$4 WHERE id=$1",
-        [
-          req.customer.id,
-          parsed.data.name,
-          parsed.data.email,
-          parsed.data.phone,
-        ],
+        `UPDATE customers SET name=$2,email=$3,phone=$4,
+           first_name=CASE WHEN $5 OR name<>$2 THEN $6 ELSE first_name END,
+           last_name=CASE WHEN $5 OR name<>$2 THEN $7 ELSE last_name END,
+           avatar_frame=COALESCE($8,avatar_frame)
+         WHERE id=$1`,
+        [req.customer.id, display, email, phone, split, firstName, lastName, avatarFrame],
       );
+      if (email !== current.email)
+        await client.query("DELETE FROM customer_password_resets WHERE customer_id=$1", [req.customer.id]);
       await audit(
         client,
         req.customer,
         "profile_updated",
         "customers",
         req.customer.id,
-        { fields: ["name", "email", "phone"] },
+        { fields: ["name", "email", "phone", ...(avatarFrame ? ["avatar_frame"] : [])] },
       );
     });
   } catch (error) {
@@ -221,6 +233,7 @@ customerDashboard.post("/password", securityLimit, async (req, res) => {
       req.customer.id,
       await passwordHash(req.body.newPassword),
     ]);
+    await client.query("DELETE FROM customer_password_resets WHERE customer_id=$1", [req.customer.id]);
     await client.query(
       "DELETE FROM sessions WHERE customer_id=$1 AND token_hash<>$2",
       [req.customer.id, hash(req.cookies.dg_customer)],
