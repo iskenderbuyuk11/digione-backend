@@ -18,6 +18,15 @@ import {
 } from "./security.js";
 export const customerDashboard = Router();
 customerDashboard.use(customerOnly);
+customerDashboard.patch("/leaderboard-visibility", async (req, res) => {
+  if (typeof req.body?.visible !== "boolean") fail(422, "Seçimi yoxlayın.");
+  const visible = req.body.visible;
+  await transaction(async (client) => {
+    await client.query("UPDATE customers SET leaderboard_visible=$2 WHERE id=$1", [req.customer.id, visible]);
+    await audit(client, req.customer, "leaderboard_visibility_updated", "customers", req.customer.id, { visible });
+  });
+  res.set("Cache-Control", "no-store").json({ visible });
+});
 customerDashboard.use("/extensions", customerExtensions);
 customerDashboard.use("/game-accounts", gameProfiles);
 customerDashboard.get("/loyalty", async (req, res) => res.set("Cache-Control", "no-store").json(await loyaltyFor(req.customer.id)));

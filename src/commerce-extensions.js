@@ -63,7 +63,7 @@ function giftInput(input) {
           .toLowerCase()
       : null;
   if (
-    (recipientId && !uuidPattern.test(recipientId)) ||
+    (recipientId && !uuidPattern.test(recipientId) && !/^[1-9]\d{5,17}$/.test(recipientId)) ||
     (input.mode === "account" && !recipientId)
   )
     fail(422, "Alıcının DIGIONE hesab ID-si düzgün deyil.");
@@ -89,16 +89,16 @@ export async function validateGift(customer, input, items, client) {
       422,
       "Hədiyyə yalnız avtomatik çatdırılan rəqəmsal kod məhsulları üçün mümkündür. Abunəlik və ID yükləmə məhsullarını ayırın.",
     );
-  if (
-    gift.recipientId &&
-    (gift.recipientId === customer.id ||
-      !(
-        await client.query("SELECT 1 FROM customers WHERE id=$1 AND active", [
-          gift.recipientId,
-        ])
-      ).rowCount)
-  )
-    fail(422, "Alıcının hesabı etibarlı deyil.");
+  if (gift.recipientId) {
+    const recipient = (await client.query(
+      uuidPattern.test(gift.recipientId)
+        ? "SELECT id FROM customers WHERE id=$1 AND active"
+        : "SELECT id FROM customers WHERE public_id=$1 AND active",
+      [gift.recipientId],
+    )).rows[0];
+    if (!recipient || recipient.id === customer.id) fail(422, "Alıcının hesabı etibarlı deyil.");
+    gift.recipientId = recipient.id;
+  }
   return gift;
 }
 export async function insertGift(client, order, gift) {

@@ -302,6 +302,10 @@ export async function spinWheel(
     };
   });
 }
+export async function hasUnclaimedWheelPrize(customerId) {
+  if (!wheelRuntime(await getWheelSettings()).enabled) return false;
+  return (await pool.query("SELECT 1 FROM lucky_spins WHERE customer_id=$1 AND claim_status='unclaimed' AND prize->>'kind'='uc' LIMIT 1", [customerId])).rowCount > 0;
+}
 export async function claimWheelUc(customerId, id, value) {
   if (!wheelRuntime(await getWheelSettings()).enabled)
     fail(403, "Real mükafat əməliyyatları hazırda deaktivdir.");

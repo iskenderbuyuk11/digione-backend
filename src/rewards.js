@@ -3,9 +3,9 @@ import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { pool, fail } from "./db.js";
 import { customerOnly } from "./security.js";
 import { balance } from "./commerce.js";
-import { wheelState } from "./lucky-wheel.js";
+import { wheelState, hasUnclaimedWheelPrize } from "./lucky-wheel.js";
 import { bonusTerms, bonusTermsFor } from "./bonus-terms.js";
-import { claimReward, recordRewardView, rewardConfig, rewardDashboard } from "./reward-program.js";
+import { hasClaimableReward, claimReward, recordRewardView, rewardConfig, rewardDashboard } from "./reward-program.js";
 export const rewards = Router();
 const rewardLimit = rateLimit({
   windowMs: 60000,
@@ -14,6 +14,13 @@ const rewardLimit = rateLimit({
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Bir qədər gözləyin və yenidən cəhd edin." },
+});
+const readinessLimit = rateLimit({
+  windowMs: 60000,
+  limit: 30,
+  keyGenerator: (req) => req.customer?.id || ipKeyGenerator(req.ip),
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
 });
 const noStore = (_, res, next) => { res.set("Cache-Control", "no-store"); next(); };
 rewards.use(noStore);
@@ -70,6 +77,9 @@ rewards.get("/", async (req, res) => {
       rewardCount: stats?.won ?? null,
       wheel: req.customer ? await wheelState(req.customer.id) : null,
     });
+});
+rewards.get("/ready", customerOnly, readinessLimit, async (req, res) => {
+  res.json({ ready: await hasClaimableReward(req.customer.id) || await hasUnclaimedWheelPrize(req.customer.id) });
 });
 rewards.get("/terms", customerOnly, async (req, res) => {
   res.json(await bonusTermsFor(req.customer.id));

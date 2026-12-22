@@ -171,6 +171,26 @@ async function revoke(client, claim) {
   `, [claim.customer_id, -claim.points, "reward-reversal:" + claim.id]);
 }
 
+// Read-only readiness uses the same rule, scope, metrics and caps as claimReward.
+export async function hasClaimableReward(id) {
+  if (!(await bonusTermsFor(id)).acceptedAt) return false;
+  const { settings, definitions } = await rewardConfig();
+  const daily = active(definitions, "daily");
+  const { day } = await rewardDate(pool);
+  const candidates = definitions.filter(r => r.active && r.group_key !== "referrals" && settings[r.group_key]);
+  if (!candidates.length) return false;
+  const { rows } = await pool.query(
+    "SELECT definition_id,scope,points,revoked_at,group_key FROM reward_claims WHERE customer_id=$1 AND scope IN ($2,'lifetime')",
+    [id, day],
+  );
+  const used = rows.filter(r => r.group_key === "daily" && r.scope === day && !r.revoked_at).reduce((sum,r) => sum + r.points, 0);
+  const pending = candidates.filter(r => !rows.some(c => c.definition_id === r.id && c.scope === (r.group_key === "daily" ? day : "lifetime")) &&
+    (r.group_key !== "daily" || used + r.points <= settings.dailyLimit));
+  if (!pending.length) return false;
+  const data = await facts(pool, id, day);
+  return pending.some(r => metric(r, data, daily) >= r.target);
+}
+
 export async function claimReward(id, definition, expectedDay) {
   return transaction(async (client) => {
     if (!await lockCustomer(client, id)) fail(403, "Bu hesab aktiv deyil.");

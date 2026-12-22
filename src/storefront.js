@@ -45,6 +45,42 @@ import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
 import { catalogPaths, legacyCategorySlug } from './catalog-urls.js';
 export const store = Router();
+const leaderboardLimit = rateLimit({ windowMs: 60000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false });
+store.get("/leaderboard", leaderboardLimit, async (req, res) => {
+  const period = req.query.period ?? "month";
+  if (!["month", "all"].includes(period)) fail(422, "Invalid leaderboard period.");
+  const { rows } = await pool.query(`
+    SELECT c.name,c.avatar
+    FROM orders o JOIN customers c ON c.id=o.customer_id
+    WHERE c.active AND c.leaderboard_visible
+      AND o.status='completed' AND o.payment_status='paid' AND o.total_cents>0
+      AND o.completed_at IS NOT NULL AND o.completed_at<=now()
+      AND EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status='paid'
+        AND p.amount_cents=o.total_cents AND p.currency=o.currency)
+      AND lower(o.payment_method) NOT LIKE ALL(ARRAY['%sandbox%','%demo%','%test%'])
+      AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND
+        (p.status='refunded' OR lower(p.provider) LIKE ANY(ARRAY['%sandbox%','%demo%','%test%'])))
+      AND NOT EXISTS(SELECT 1 FROM order_items i JOIN entities e ON e.collection='products' AND e.id=i.product_id
+        WHERE i.order_id=o.id AND e.data->>'isSample'='true')
+      AND ($1='all' OR o.completed_at >= date_trunc('month',now() AT TIME ZONE 'Asia/Baku') AT TIME ZONE 'Asia/Baku')
+    GROUP BY c.id,c.name,c.avatar,c.public_id
+    ORDER BY sum(o.total_cents) DESC,count(*) DESC,c.public_id ASC LIMIT 3
+  `, [period]);
+  res.set("Cache-Control", "no-store").json({ period, rows: rows.map((row, index) => {
+    const first = String(row.name || "").trim().split(/\s+/)[0];
+    const name = /^[\p{L}\p{M}.'’-]{1,40}$/u.test(first) && !String(row.name).includes("@") ? first : "DIGIONE";
+    let avatar = /^\/uploads\/[a-zA-Z0-9_./-]+$/.test(row.avatar || "") && !row.avatar.includes("..")
+      ? uploadUrl(row.avatar) : null;
+    if (!avatar && row.avatar) {
+      try {
+        const url = new URL(row.avatar);
+        if (url.protocol === "https:" && /^lh\d+\.googleusercontent\.com$/.test(url.hostname) &&
+            !url.port && !url.username && !url.password) avatar = url.href;
+      } catch {}
+    }
+    return { rank: index + 1, name, avatar };
+  }) });
+});
 const publicLimit = rateLimit({
   windowMs: 60000,
   limit: 30,

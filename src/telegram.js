@@ -267,7 +267,7 @@ async function orderSummary(client, idOrNumber) {
   if (!isUuid && !/^\d{1,18}$/.test(number)) return null;
   const order = (
     await client.query(
-      `SELECT o.id,o.number,o.customer_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
+      `SELECT o.id,o.number,o.customer_id,c.public_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
       [isUuid ? id : number],
     )
   ).rows[0];
@@ -283,7 +283,7 @@ async function orderSummary(client, idOrNumber) {
 function orderText(order, payload = {}) {
   return [
     `DIGIONE · DGN-${order.number}`,
-    `${order.name} · ${order.customer_id}`,
+    `${order.name} · #${order.public_id}`,
     `Məbləğ: ${price(order.total_cents / 100)}`,
     `Ödəniş: ${payload.paymentStatus || order.payment_status}`,
     ...(order.payment_method === "wallet" ? ["Ödəniş üsulu: DIGIONE balansı"] : []),

@@ -172,7 +172,7 @@ admin.get("/search", async (req, res) => {
   }
   if (can(req.admin, "customers")) {
     const customers = await pool.query(
-      "SELECT id,name,email FROM customers WHERE name ILIKE $1 OR email ILIKE $1 ORDER BY created_at DESC LIMIT 6",
+      "SELECT id,name,email,public_id FROM customers WHERE name ILIKE $1 OR email ILIKE $1 OR public_id::text ILIKE $1 ORDER BY created_at DESC LIMIT 6",
       ["%" + q + "%"],
     );
     items.push(
@@ -180,7 +180,7 @@ admin.get("/search", async (req, res) => {
         collection: "customers",
         id: c.id,
         title: c.name,
-        description: c.email,
+        description: c.email + " · #" + c.public_id,
       })),
     );
   }
@@ -702,7 +702,7 @@ admin.delete(
 admin.get("/customers", requirePermission("customers"), async (req, res) => {
   const { page, limit } = paging(req);
   const rows = await pool.query(
-    "SELECT c.id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) AS wallet_balance_cents,count(*) OVER() AS full_count FROM customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
+    "SELECT c.id,c.public_id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) AS wallet_balance_cents,count(*) OVER() AS full_count FROM customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 OR c.public_id::text ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
     [`%${text(req.query.q)}%`, limit, (page - 1) * limit],
   );
   res.json({
@@ -718,7 +718,7 @@ admin.get(
   async (req, res) => {
     const row = (
       await pool.query(
-        "SELECT id,name,email,phone,active,blocked_reason,created_at FROM customers WHERE id=$1",
+        "SELECT id,public_id,name,email,phone,active,blocked_reason,created_at FROM customers WHERE id=$1",
         [req.params.id],
       )
     ).rows[0];

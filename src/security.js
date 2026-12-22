@@ -116,7 +116,7 @@ export async function identities(req, res, next) {
     const query =
       kind === "admin"
         ? `SELECT a.id,a.name,a.email,a.role_id,a.avatar,s.mfa_verified,(a.mfa_secret IS NOT NULL) AS mfa_enabled,r.name AS role_name,r.permissions FROM sessions s JOIN administrators a ON a.id=s.admin_id JOIN roles r ON r.id=a.role_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active AND NOT a.support_only`
-        : `SELECT c.id,c.name,c.email,c.phone,c.avatar,c.created_at,c.email_verified_at FROM sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=$1 AND s.expires_at>now() AND c.active`;
+        : `SELECT c.id,c.name,c.email,c.phone,c.avatar,c.created_at,c.email_verified_at,c.public_id,c.leaderboard_visible FROM sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=$1 AND s.expires_at>now() AND c.active`;
     const result = await pool.query(query, [kind === "admin" ? adminTokenHash(req, token) : hash(token)]);
     req[kind] = result.rows[0] || null;
     if (kind === "customer" && req.customer)
