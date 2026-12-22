@@ -7,12 +7,13 @@ import {fileURLToPath} from "node:url";
 const root=fileURLToPath(new URL("../../frontend/",import.meta.url));
 const require=createRequire(import.meta.url);
 const playwright=process.env.DIGIONE_PLAYWRIGHT_PATH,chrome=process.env.DIGIONE_CHROME_PATH;
-test("Profile, frame, email and security controls across viewport sizes",{skip:!playwright||!chrome,timeout:90000},async()=>{
+const options={skip:!playwright||!chrome,timeout:90000};
+async function withProfile(scripts,run) {
   const {chromium}=require(playwright);
   const browser=await chromium.launch({headless:true,executablePath:chrome,args:["--disable-background-networking","--no-first-run"]});
   try{
     const origin="https://profile.test";
-    const template=(await fs.readFile(path.join(root,"pages/customer.html"),"utf8")).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"").replace("</head>",["mobile-navigation.js","customer-auth.js","customer-dashboard.js"].map(f=>'<script src="/assets/js/'+f+'" defer></script>').join("")+"</head>");
+    const template=(await fs.readFile(path.join(root,"pages/customer.html"),"utf8")).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"").replace("</head>",["mobile-navigation.js","customer-auth.js",...scripts,"customer-dashboard.js"].map(f=>'<script src="/assets/js/'+f+'" defer></script>').join("")+"</head>");
     const ctx=await browser.newContext({reducedMotion:"reduce",viewport:{width:1440,height:960},serviceWorkers:"block"});
     await ctx.route("**/*",async route=>{
       const url=new URL(route.request().url());
@@ -23,6 +24,10 @@ test("Profile, frame, email and security controls across viewport sizes",{skip:!
       if(!type||!f.startsWith(path.resolve(root)+path.sep))return route.fulfill({status:404,body:""});
       try{return route.fulfill({contentType:type,body:await fs.readFile(f)});}catch{return route.fulfill({status:404,body:""});}
     });
+    await run(ctx, origin);
+  }finally{await browser.close();}
+}
+test("Profile, frame, email and security controls across viewport sizes",options,()=>withProfile([],async(ctx,origin)=>{
     await ctx.addInitScript(()=>{
       const customer={id:"qa",public_id:"100001",name:"Ayla Məmmədova",first_name:"Ayla",last_name:"Məmmədova",phone:"+994501234567",created_at:"2026-10-01",email:"ayla@test.invalid",email_verified_at:"2026-10-02",avatar_frame:"strike",avatar:"/assets/images/hero/gaming-640.webp"};
       if (location.hash==="#unverified") {
@@ -103,5 +108,119 @@ test("Profile, frame, email and security controls across viewport sizes",{skip:!
     assert.equal(await page.locator(".cd-security [href='/forgot-password']").count(),1);
     assert.equal(await page.locator("[data-password-form]").count(),0);
     assert.deepEqual(errors,[]);
-  }finally{await browser.close();}
-});
+  }));
+test("Account sections support mobile layouts, order detail, filters, renewal, family, gifts and privacy",options,()=>
+  withProfile(["legal-client.js","customer-extensions.js"],async(ctx,origin)=>{
+    const now=new Date().toISOString();
+    const legal={requirements:{items:[]},preferences:{allowed:true},requests:[],
+      items:["İstifadəçi müqaviləsi","Məxfilik siyasəti","Məsafədən satış müqaviləsi"].map((title,i)=>({title,slug:"terms",version_id:"v"+i,version:"1.0",kind:"contract",context:"registration",accepted_at:now}))};
+    await ctx.route(origin+"/api/**",async route=>{
+      const url=new URL(route.request().url());
+      const replies={"/api/legal/cookies":{choices:{necessary:true}},"/api/legal/company":{company:null},"/api/legal/me":legal,"/api/auth/csrf":{csrf:"qa"}};
+      await route.fulfill({json:replies[url.pathname]||{}});
+    });
+    await ctx.addInitScript(()=>{
+      const customer={name:"Ayla Məmmədova",id:"qa",public_id:"100001",email:"ayla@test.invalid"};
+      const now=new Date().toISOString();
+      const items=[{name:"PUBG Mobile · 660 UC",quantity:1,unit_cents:1250,image:"/assets/images/hero/battle-640.webp"}];
+      const order={number:"2016",created_at:now,items,id:"qa-order",payment_method:"wallet",total_cents:1250,payment_status:"paid",status:"completed",history:[{status:"completed",created_at:now}]};
+      const product={id:"service",name:"DIGIONE Plus",variant_name:"Premium",image:"/assets/images/hero/gaming-640.webp",started_at:now,expires_at:new Date(Date.now()+864000000).toISOString(),status:"active",current_status:"active",renewal_cents:1250,history:[{order_id:order.id,number:order.number,starts_at:now,ends_at:now}]};
+      const family={family:{owner_id:"qa",id:"qa-family",name:"Bakı komandası",balance_points:120,active:true},isOwner:true,enabled:true,bonus:{enabled:true,earnPercent:3,spendRole:"all"},members:[customer,{name:"Azər Məmmədov",id:"two"}].map(m=>({...m,joined_at:now})),ledger:[{kind:"earned",amount:40,balance_after:120,created_at:now,name:"Ayla",number:"2016"}]};
+      const gift={direction:"received",number:2016,items,id:"gift",created_at:now,status:"ready",senderName:"Anonim",message:"Ad günün mübarək!"};
+      window.DigioneApi={
+        session:async()=>customer,
+        request:async(endpoint,options)=>{
+          if(endpoint==="customer/summary")return {customer,stats:{orderCount:2},notifications:[]};
+          if(endpoint.startsWith("customer/orders?")) {
+            const params=new URLSearchParams(endpoint.split("?")[1]);
+            const rows=params.get("q")?[]:[order,{...order,number:2017,status:"preparing",items:[{...items[0],name:"PlayStation Store • 25 USD",image:"/assets/images/hero/gaming-640.webp"}]}];
+            return {items:rows,total:rows.length,limit:12};
+          }
+          if(endpoint==="customer/orders/qa-order")return order;
+          if(endpoint.startsWith("customer/payments?"))return {totals:{paid:1250,refunded:0,count:1},limit:12,total:1,items:[{order_id:order.id,number:2016,amount_cents:1250,verified_at:now,reference:"qa-".repeat(22),provider:"wallet",status:"paid"}]};
+          if(endpoint==="customer/subscriptions")return {rows:[product,{...product,id:"expired",current_status:"expired",pending_order_id:"pending",expires_at:now}]};
+          if(endpoint==="customer/extensions/family/invites")return {token:"a".repeat(64)};
+          if(endpoint.startsWith("customer/extensions/family?"))return location.hash==="#new"?{enabled:true}:family;
+          if(endpoint.startsWith("customer/extensions/gifts?"))return {rows:endpoint.includes("filter=sent")?[]:[gift]};
+          if(endpoint==="customer/extensions/gifts/claim"&&options.body.id==="gift"){gift.status="claimed";return {};}
+          if(endpoint==="customer/extensions/gifts/gift/codes")return {codes:[{code:"QA-CODE"}]};
+          return {};
+        }
+      };
+    });
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(4500);
+    const errors=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    for(const [tab,selector] of Object.entries({orders:".cd-purchase",payments:".cd-payment",subscriptions:".cd-pass",family:".cx-balance",gifts:".cx-gift",legal:".cd-documents"})){
+      await page.goto(origin+"/profile?tab="+tab);
+      await page.waitForSelector(selector);
+      await page.waitForFunction(()=>document.querySelector(".cd-art use")?.getBBox().width>0);
+      const motion=()=>page.locator(".cd-art").evaluate(el=>getComputedStyle(el).animationName);
+      assert.equal(await motion(),"none");
+      await page.emulateMedia({reducedMotion:"no-preference"});
+      assert.equal(await motion(),"cd-art-in");
+      await page.emulateMedia({reducedMotion:"reduce"});
+      await page.evaluate(()=>document.documentElement.dataset.theme="dark");
+      for(const width of [1920,1440,1024,768,390,320]){
+        await page.setViewportSize({width,height:950});
+        await page.waitForFunction(w=>innerWidth===w,width);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+        await page.evaluate(async w=>{
+          document.documentElement.dataset.theme=w===768?"light":"dark";
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+          await Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
+        },width);
+        if(process.env.PROFILE_SCREENSHOTS && [1440,390,768].includes(width))
+          await page.screenshot({path:path.join(process.env.PROFILE_SCREENSHOTS,tab+width+".png")});
+        const overflow=await page.evaluate(()=>[...document.querySelectorAll(".cd-hub,.cd-stage,.cd-surface,.cd-filters,.cd-bar")].filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth]));
+        assert.deepEqual(overflow,[],tab+" "+width+" "+JSON.stringify(overflow));
+      }
+      if(tab==="orders"||tab==="payments"){
+        await page.locator("[data-cd-order]").first().click();
+        await page.waitForSelector(".cd-order-history");
+        await page.click("[data-cd-close]");
+      }
+      if(tab==="orders"){
+        await page.fill("[data-list-filters] [name=q]","unknown");
+        await page.click("[data-list-filters] button[type=submit]");
+        await page.waitForSelector(".cd-hub .cd-empty");
+        await page.click("[data-reset-filters]");
+        await page.waitForSelector(".cd-purchase");
+      }
+      if(tab==="subscriptions"){
+        assert.equal(await page.locator(".cd-renew a").first().getAttribute("href"),"/checkout?renewal=service");
+        await page.selectOption("[data-sub-filter]","expired");
+        assert.equal(await page.locator(".cd-renew a").getAttribute("href"),"/checkout?order=pending");
+        await page.click(".cd-pass summary");
+        await page.waitForSelector(".cd-pass li");
+      }
+      if(tab==="family"){
+        await page.click('[data-cx-action="invite"]');
+        await page.waitForSelector(".cx-share input");
+        await page.goto(origin+"/profile?tab=family#new");
+        await page.waitForSelector("[data-cx-form=join]");
+        assert.ok(await page.isVisible("[data-cx-form=create]"));
+      }
+      if(tab==="gifts"){
+        await page.click('[data-cx-action="claim-id"]');
+        await page.click('[data-cx-action="codes"]');
+        assert.equal(await page.textContent(".cx-code"),"QA-CODE");
+        await page.selectOption("[data-cx-filter]","sent");
+        await page.waitForSelector(".cd-empty");
+      }
+      if(tab==="legal"){
+        assert.notEqual(await page.locator(".cd-documents h2 svg").evaluate(el=>getComputedStyle(el).stroke),"none");
+        await page.click(".cd-privacy summary");
+        await page.waitForSelector("[data-rights-form]");
+        assert.equal(await page.locator("[data-legal-version]").count(),3);
+        await Promise.all([page.waitForResponse(r=>r.url().endsWith("/me/marketing")),page.uncheck("[data-profile-marketing]")]);
+        await page.setViewportSize({width:1440,height:900});
+        await page.click("[data-cd-tab=orders]");
+        await page.waitForSelector(".cd-purchase");
+        await page.goBack();
+        await page.waitForSelector(".cd-documents");
+      }
+    }
+    assert.deepEqual(errors,[]);
+  }));
