@@ -46,9 +46,20 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
     await page.locator(".lg-footer-trader").waitFor();
     assert.equal(await page.locator(".lg-footer-trader").getByText("QA Merchant").count(),1);
     assert.equal(await page.locator(".lg-footer-trader").getByText("Telefon",{exact:true}).count(),0);
+    const trader=page.locator(".lg-footer-trader");
+    const details=trader.locator("details");
+    const compactHeight=(await trader.boundingBox()).height;
+    assert.equal(await details.getAttribute("open"),null);
+    assert.equal(await details.getByText("Test address",{exact:true}).isVisible(),false);
+    await details.locator("summary").click();
+    assert.equal(await details.getByText("Test address",{exact:true}).isVisible(),true);
+    assert.equal(await details.getByRole("link",{name:"Tam rekvizitlər"}).getAttribute("href"),"/legal#sahibkar");
+    await details.locator("summary").click();
+    assert.ok((await trader.boundingBox()).height<=compactHeight+1);
     await page.getByRole("button",{name:"VÖEN kopyala"}).click();
     assert.equal(await page.evaluate(()=>window.qaCopied),"1234567890");
     assert.equal(await page.locator("[data-lg-copy-status]").textContent(),"Kopyalandı.");
+    assert.ok((await trader.boundingBox()).height<=compactHeight+1,"copy feedback must not expand footer");
     await page.getByRole("button",{name:"Bütün zamanlar",exact:true}).click();
     await page.locator(".dg-leaderboard-row").first().getByText("Bora").waitFor();
     await page.locator(".dg-auth-profile > [data-reward-indicator]").waitFor();
@@ -62,6 +73,10 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
     });
     for(const width of [1440,768,390,320]){
       await page.setViewportSize({width,height:900});
+      await trader.scrollIntoViewIfNeeded();
+      const traderBox=await trader.boundingBox();
+      assert.ok(traderBox.height<=170,"compact requisites at "+width+"px: "+traderBox.height);
+      assert.ok(traderBox.x>=0 && traderBox.x+traderBox.width<=width+1,"requisites overflow at "+width+"px");
       await page.locator("[data-leaderboard]").scrollIntoViewIfNeeded();
       assert.equal(await page.locator("[data-leaderboard]").isVisible(),true,"leaderboard "+width);
       await page.locator(".dg-hf-trigger").click();
