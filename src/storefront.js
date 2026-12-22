@@ -196,6 +196,7 @@ async function buildPublicData() {
             image: v.image || product.image,
             region: v.region || product.region || "",
             currency: v.currency || product.currency || "",
+            bonus: bonusPolicy.active ? Math.max(0, Number(selected.bonus) || 0) : 0,
             inStock:
               product.delivery === "automatic"
                 ? (availableCodes.get(product.id + "::" + v.sku) || 0) > 0
@@ -706,6 +707,24 @@ store.get("/products/:slug", async (req, res) => {
   );
   if (!product) fail(404, "Məhsul tapılmadı.");
   const reviews = d.community.reviews.filter((r) => r.productId === product.id);
+  // Only aggregate actually completed, paid purchases. Never expose order/customer
+  // identifiers, or imply an association from a single customer's purchase.
+  const purchasedTogether = (
+    await pool.query(
+      `SELECT other.product_id
+       FROM order_items source JOIN orders o ON o.id=source.order_id
+       JOIN order_items other ON other.order_id=source.order_id
+       WHERE source.product_id=$1 AND other.product_id<>$1
+         AND o.payment_status='paid' AND o.status='completed'
+         AND o.created_at>=now()-interval '90 days'
+       GROUP BY other.product_id HAVING count(DISTINCT o.customer_id)>=2
+       ORDER BY count(DISTINCT o.id) DESC,other.product_id LIMIT 24`,
+      [product.id],
+    )
+  ).rows;
+  const available = new Map(d.products.filter(p => p.inStock && !p.isSample).map(p=>[p.id,p]));
+  const together = purchasedTogether.map(row=>available.get(row.product_id))
+    .filter(p=>p && (!product.familySlug || p.familySlug!==product.familySlug)).slice(0, 6);
   res.json({
     product,
     familyVariants: product.familySlug
@@ -730,6 +749,7 @@ store.get("/products/:slug", async (req, res) => {
     rating: reviews.length
       ? reviews.reduce((n, r) => n + Number(r.rating), 0) / reviews.length
       : null,
+    together,
     related: d.products
       .filter(
         (p) =>

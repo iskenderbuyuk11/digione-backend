@@ -458,3 +458,24 @@ test("Optimization: popular search suggestions use actual selections and reject 
     .sort();
   assert.deepEqual(columns, ["day", "product_id", "searches"]);
 });
+test("Product page purchase associations exclude unpaid, refunded and single-customer data", async () => {
+  const ids = Array.from({length:4},()=>crypto.randomUUID());
+  for (const [i,id] of ids.entries()) {
+    await put("products",id,{name:"QA association "+i,categoryId:category,active:true,delivery:"manual",price:5,oldPrice:5,costPrice:3,stock:i===3?0:5});
+  }
+  async function pair(customer,otherProduct,status="completed",payment="paid") {
+    const order=(await pool.query("INSERT INTO orders(customer_id,status,payment_status,subtotal_cents,total_cents,idempotency_key) VALUES($1,$2,$3,1500,1500,$4) RETURNING id",[customer.id,status,payment,crypto.randomUUID()])).rows[0].id;
+    await pool.query("INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents) VALUES($1,$2,'QA source',$4,1,1000),($1,$3,'QA companion',$4,1,500)",[order,product,otherProduct,category]);
+  }
+  await pair(buyer,ids[0]); await pair(other,ids[0]);
+  await pair(buyer,ids[1]); await pair(buyer,ids[1]);
+  await pair(buyer,ids[2],"pending","unpaid"); await pair(other,ids[2],"refunded","refunded");
+  await pair(buyer,ids[3]); await pair(other,ids[3]);
+  const r=await a.get("/api/products/"+product);
+  assert.equal(r.status,200);
+  assert.deepEqual(r.body.together.map(p=>p.id),[ids[0]]);
+  assert.equal(r.body.together[0].costPrice,undefined);
+  assert.equal(r.body.together[0].stock,undefined);
+  assert.equal(r.body.together[0].customer_id,undefined);
+  assert.ok(r.body.product.variants.every(v=>Number.isFinite(v.bonus)&&v.bonus>=0));
+});
