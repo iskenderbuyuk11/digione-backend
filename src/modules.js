@@ -321,14 +321,10 @@ const fields = {
     f("closesAt", "Bitmə saatı (SS:DD)", "text", { default: "21:00" }),
   ],
   mood: [
-    f("enabled", "Əhval sorğusu aktivdir", "boolean", { default: true }),
+    f("enabled", "Fon musiqisi aktivdir", "boolean", { default: true }),
     f("volume", "Başlanğıc səs səviyyəsi (0–100)", "integer", { default: 30 }),
-    f("superTitle", "Super — mahnının adı"),
-    f("superTrack", "Super — mahnı", "audio"),
-    f("mediumTitle", "Orta — mahnının adı"),
-    f("mediumTrack", "Orta — mahnı", "audio"),
-    f("badTitle", "Pis — mahnının adı"),
-    f("badTrack", "Pis — mahnı", "audio"),
+    f("superTitle", "Mahnının adı"),
+    f("superTrack", "Mahnı (MP3)", "audio"),
   ],
   bonus: [
     f("active", "Bonus sistemi aktivdir", "boolean"),
@@ -495,7 +491,7 @@ export const modules = [
     "Sayt idarəetməsi",
     { sortable: true },
   ),
-  definition("mood", "Əhval və musiqi", "music-2", "Sayt idarəetməsi", {
+  definition("mood", "Sayt musiqisi", "music-2", "Sayt idarəetməsi", {
     singleton: true,
   }),
   definition("header", "Header", "layers-2", "Sayt idarəetməsi", {

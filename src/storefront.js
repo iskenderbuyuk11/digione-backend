@@ -436,7 +436,9 @@ async function buildPublicData() {
       header,
       home,
       apiOrigin: config.apiOrigin,
-      mood: get("mood")[0] || { enabled: false },
+      mood: get("mood").map(({ enabled, volume, superTrack, superTitle }) => ({
+        enabled, volume, superTrack, superTitle,
+      }))[0] || { enabled: false },
       integrations: {
         googleAvailable: googleReady(),
         emailAvailable: !!settings.emailEnabled && mailReady(),
