@@ -81,8 +81,11 @@ test("leaderboard excludes unpaid, refunded, simulated, opted-out and sample pur
   const r = await supertest(app).get("/api/leaderboard?period=month");
   assert.equal(r.status,200,JSON.stringify(r.body));
   assert.deepEqual(r.body.rows.map(c=>c.name),["Ayla","Bora","Cavid"]);
-  assert.deepEqual(r.body.rows.map(c=>Object.keys(c).sort()),Array(3).fill(["avatar","name","rank"]));
-  assert.deepEqual((await supertest(app).get("/api/leaderboard?period=all")).body.rows.map(c=>c.name),["Cavid","Ayla","Bora"]);
+  assert.deepEqual(r.body.rows.map(c=>Object.keys(c).sort()),Array(3).fill(["avatar","name","rank","totalCents"]));
+  assert.deepEqual(r.body.rows.map(c=>c.totalCents),[1500,1000,500]);
+  const all = (await supertest(app).get("/api/leaderboard?period=all")).body.rows;
+  assert.deepEqual(all.map(c=>c.name),["Cavid","Ayla","Bora"]);
+  assert.deepEqual(all.map(c=>c.totalCents),[5500,1500,1000]);
   assert.equal((await supertest(app).get("/api/leaderboard?period=bad")).status,422);
   const optout = await buyer.patch("/api/customer/leaderboard-visibility").set("Origin",config.origin).set("X-CSRF-Token",csrf).send({visible:false});
   assert.equal(optout.status,200,JSON.stringify(optout.body));

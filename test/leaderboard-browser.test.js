@@ -32,7 +32,7 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
         session:async()=>({id:"internal-uuid",public_id:"100001",name:"Ayla Test",email:"qa@test.invalid"}),
         request:async endpoint=>{
           if(endpoint==="rewards/ready")return {ready:window.qaReady};
-          if(endpoint.startsWith("leaderboard"))return {rows:[{rank:1,name:endpoint.endsWith("all")?"Bora":"Ayla",avatar:null},{rank:2,name:"Cavid",avatar:null},{rank:3,name:"Deniz",avatar:null}]};
+          if(endpoint.startsWith("leaderboard"))return {rows:[{rank:1,totalCents:endpoint.endsWith("all")?145025:2050,name:endpoint.endsWith("all")?"Bora":"Ayla",avatar:null},{rank:2,totalCents:1400,name:"Cavid",avatar:null},{rank:3,totalCents:999,name:"Deniz",avatar:null}]};
           if(endpoint==="customer/overview")return {walletBalanceCents:1000,unreadNotifications:1};
           return {};
         }
@@ -43,6 +43,7 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
     await page.goto(origin);
     await page.locator(".dg-leaderboard-row").first().waitFor();
     assert.equal(await page.locator(".dg-leaderboard-row").count(),3);
+    assert.equal(await page.locator(".rank-1 .dg-leaderboard-total").textContent(),"20,50 ₼");
     await page.locator(".lg-footer-trader").waitFor();
     assert.equal(await page.locator(".lg-footer-trader").getByText("QA Merchant").count(),1);
     assert.equal(await page.locator(".lg-footer-trader").getByText("Telefon",{exact:true}).count(),0);
@@ -62,6 +63,7 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
     assert.ok((await trader.boundingBox()).height<=compactHeight+1,"copy feedback must not expand footer");
     await page.getByRole("button",{name:"Bütün zamanlar",exact:true}).click();
     await page.locator(".dg-leaderboard-row").first().getByText("Bora").waitFor();
+    assert.match(await page.locator(".rank-1 .dg-leaderboard-total").textContent(),/1.?450,25 ₼/);
     await page.locator(".dg-auth-profile > [data-reward-indicator]").waitFor();
     assert.match(await page.locator(".dg-pp-meta").textContent(),/100001/);
     assert.doesNotMatch(await page.locator(".dg-pp-meta").textContent(),/internal-uuid/);
@@ -79,6 +81,8 @@ test("Leaderboard, reward badge, profile IDs and responsive filter interactions 
       assert.ok(traderBox.x>=0 && traderBox.x+traderBox.width<=width+1,"requisites overflow at "+width+"px");
       await page.locator("[data-leaderboard]").scrollIntoViewIfNeeded();
       assert.equal(await page.locator("[data-leaderboard]").isVisible(),true,"leaderboard "+width);
+      const [gold,silver,bronze] = await page.locator(".dg-leaderboard-avatar").evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+      assert.ok(silver.right < gold.left && gold.right < bronze.left && gold.top < silver.top,"podium "+width);
       await page.locator(".dg-hf-trigger").click();
       const dialog=page.locator(".dg-hf");
       await dialog.waitFor();

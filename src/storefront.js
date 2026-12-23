@@ -50,9 +50,9 @@ store.get("/leaderboard", leaderboardLimit, async (req, res) => {
   const period = req.query.period ?? "month";
   if (!["month", "all"].includes(period)) fail(422, "Invalid leaderboard period.");
   const { rows } = await pool.query(`
-    SELECT c.name,c.avatar
+    SELECT c.name,c.avatar,sum(o.total_cents) AS total_cents
     FROM orders o JOIN customers c ON c.id=o.customer_id
-    WHERE c.active AND c.leaderboard_visible
+    WHERE c.active AND c.leaderboard_visible AND o.currency='AZN'
       AND o.status='completed' AND o.payment_status='paid' AND o.total_cents>0
       AND o.completed_at IS NOT NULL AND o.completed_at<=now()
       AND EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status='paid'
@@ -64,7 +64,7 @@ store.get("/leaderboard", leaderboardLimit, async (req, res) => {
         WHERE i.order_id=o.id AND e.data->>'isSample'='true')
       AND ($1='all' OR o.completed_at >= date_trunc('month',now() AT TIME ZONE 'Asia/Baku') AT TIME ZONE 'Asia/Baku')
     GROUP BY c.id,c.name,c.avatar,c.public_id
-    ORDER BY sum(o.total_cents) DESC,count(*) DESC,c.public_id ASC LIMIT 3
+    ORDER BY total_cents DESC,count(*) DESC,c.public_id ASC LIMIT 3
   `, [period]);
   res.set("Cache-Control", "no-store").json({ period, rows: rows.map((row, index) => {
     const first = String(row.name || "").trim().split(/\s+/)[0];
@@ -78,7 +78,7 @@ store.get("/leaderboard", leaderboardLimit, async (req, res) => {
             !url.port && !url.username && !url.password) avatar = url.href;
       } catch {}
     }
-    return { rank: index + 1, name, avatar };
+    return { rank: index + 1, name, avatar, totalCents: Number(row.total_cents) };
   }) });
 });
 const publicLimit = rateLimit({
