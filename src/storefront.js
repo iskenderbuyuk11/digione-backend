@@ -170,7 +170,7 @@ async function buildPublicData() {
   const paths=catalogPaths([...allCategories.values()],get('products'));
   const categories = [...allCategories.values()]
     .filter((c) => categoryPath(c.id).length)
-    .map((c) => ({
+    .map(({ banner: _legacyBanner, ...c }) => ({
       ...c,
       slug: categorySlug(c),
       categoryPath: categoryPath(c.id),
@@ -436,8 +436,8 @@ async function buildPublicData() {
       header,
       home,
       apiOrigin: config.apiOrigin,
-      mood: get("mood").map(({ enabled, volume, superTrack, superTitle }) => ({
-        enabled, volume, superTrack, superTitle,
+      mood: get("mood").map(({ enabled, volume, superTrack, superTitle, chimeTrack, chimeVolume, chimeEnabled }) => ({
+        enabled, volume, superTrack, superTitle, chimeTrack, chimeVolume, chimeEnabled,
       }))[0] || { enabled: false },
       integrations: {
         googleAvailable: googleReady(),
@@ -1147,7 +1147,7 @@ store.post("/subscribe", publicLimit, async (req, res) => {
   const result = await sendMail(
     email,
     "Digione.az abunəliyini təsdiqlə",
-    `Abunəliyi təsdiqləmək üçün bu keçidi açın: ${config.origin}/api/subscribe/confirm?token=${token}`,
+    `Abunəliyi təsdiqləmək üçün bu keçidi açın: ${config.apiOrigin}/api/subscribe/confirm?token=${token}`,
   );
   if (!result.sent)
     fail(503, "Təsdiq məktubu göndərilmədi. Bir az sonra yenidən cəhd edin.");
@@ -1162,7 +1162,7 @@ store.get("/subscribe/confirm", async (req, res) => {
     .type("html")
     .status(result.rowCount ? 200 : 400)
     .send(
-      `<!doctype html><html lang="az"><meta charset="utf-8"><title>Digione.az abunəlik</title><h1>${result.rowCount ? "Abunəlik təsdiqləndi." : "Keçid etibarlı deyil və ya müddəti bitib."}</h1><a href="/">Ana səhifə</a></html>`,
+      `<!doctype html><html lang="az"><meta charset="utf-8"><title>Digione.az abunəlik</title><h1>${result.rowCount ? "Abunəlik təsdiqləndi." : "Keçid etibarlı deyil və ya müddəti bitib."}</h1><a href="${new URL(config.origin).origin}/">Ana səhifə</a></html>`,
     );
 });
 store.post("/payments/webhook", publicLimit, async (req, res) => {

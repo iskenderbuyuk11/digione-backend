@@ -87,7 +87,6 @@ const fields = {
     f("name", "Kateqoriya adı", "text", { required: true }),
     f("slug", "URL adı (boş saxlasan avtomatik yaranır)"),
     f("description", "Qısa açıqlama", "textarea"),
-    f("banner", "Kateqoriya banneri", "image"),
     f("seoTitle", "SEO başlığı"),
     f("seoDescription", "SEO açıqlaması", "textarea"),
     f("logo", "Loqo", "image"),
@@ -325,6 +324,9 @@ const fields = {
     f("volume", "Başlanğıc səs səviyyəsi (0–100)", "integer", { default: 30 }),
     f("superTitle", "Mahnının adı"),
     f("superTrack", "Mahnı (MP3)", "audio"),
+    f("chimeEnabled", "Bildiriş səsi aktivdir", "boolean", { default: true }),
+    f("chimeTrack", "Bildiriş səsi (MP3, ilk 2,6 saniyə)", "audio"),
+    f("chimeVolume", "Bildiriş səsinin səviyyəsi (0–100)", "integer", { default: 45 }),
   ],
   bonus: [
     f("active", "Bonus sistemi aktivdir", "boolean"),
@@ -491,7 +493,7 @@ export const modules = [
     "Sayt idarəetməsi",
     { sortable: true },
   ),
-  definition("mood", "Sayt musiqisi", "music-2", "Sayt idarəetməsi", {
+  definition("mood", "Musiqi və bildiriş səsləri", "music-2", "Sayt idarəetməsi", {
     singleton: true,
   }),
   definition("header", "Header", "layers-2", "Sayt idarəetməsi", {
@@ -897,7 +899,7 @@ export function validateEntity(collection, input, existing = {}) {
         if (!Number.isFinite(value[id + suffix]) || value[id + suffix] < 0 || value[id + suffix] > 100)
           throw new HttpError(422, "Səviyyə faizləri 0–100 aralığında olmalıdır.");
   }
-  if (collection === "mood" && (value.volume < 0 || value.volume > 100))
+  if (collection === "mood" && [value.volume, value.chimeVolume].some(v => v < 0 || v > 100))
     throw new HttpError(422, "Səs səviyyəsi 0–100 aralığında olmalıdır.");
   if (collection === "home" && (value.count < 1 || value.count > 60))
     throw new HttpError(422, "Məhsul sayı 1–60 aralığında olmalıdır.");

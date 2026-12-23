@@ -222,7 +222,7 @@ export function renderSeo(
         `${category.name}: mövcud məhsullar, regionlar və qiymətlər.`,
     );
     canonical = absolute(category.url || "/category/" + categorySlug(category));
-    image = absolute(category.banner || category.image) || image;
+    image = absolute(category.image) || image;
     const items = data.products.filter((p) =>
       (p.categoryPath || [p.categoryId]).includes(category.id),
     );
