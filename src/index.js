@@ -2,6 +2,7 @@ import { checkConfig, config } from "./config.js";
 import { pool } from "./db.js";
 import { createApp } from "./app.js";
 import { runJobs } from "./jobs.js";
+import { runMailQueue } from "./mail-worker.js";
 import { runTelegramJobs } from "./telegram.js";
 import { attachSupportRealtime } from "./support-realtime.js";
 import { startAiWorker } from "./support-ai.js";
@@ -25,6 +26,8 @@ const timer = setInterval(
   30000,
 );
 timer.unref();
+const mailTimer=setInterval(()=>runMailQueue().catch(e=>console.error("Mail worker:",e.code||"internal")),5000);
+mailTimer.unref();
 const telegramTimer=setInterval(()=>runTelegramJobs().catch(error=>console.error("Telegram worker:",error.code||"internal")),15000);
 telegramTimer.unref();
 runTelegramJobs().catch(error=>console.error("Telegram worker:",error.code||"internal"));
@@ -36,6 +39,7 @@ async function stop() {
   const deadline = setTimeout(() => process.exit(1), 10000);
   deadline.unref();
   clearInterval(timer);
+  clearInterval(mailTimer);
   clearInterval(telegramTimer);
   stopSupportAi();
   try {

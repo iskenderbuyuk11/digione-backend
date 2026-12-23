@@ -502,6 +502,7 @@ export const modules = [
   definition("footer", "Footer", "layers-2", "Sayt idarəetməsi", {
     singleton: true,
   }),
+  definition("mail", "Mail mərkəzi", "mail", "Sistem", {special:true}),
   definition("notifications", "Bildirişlər", "mail", "Sistem", {
     special: true,
   }),

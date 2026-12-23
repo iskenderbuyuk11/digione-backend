@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { pool, transaction, notification, fail, audit } from "./db.js";
 import { walletHistory } from "./wallet.js";
+import { receiptData, receiptPdf } from "./mail-receipt.js";
 import { config, uploadsRoot, uploadUrl } from "./config.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -873,6 +874,12 @@ store.get(
       ),
     }),
 );
+store.get("/customer/orders/:id/receipt.pdf", customerOnly, async (req, res) => {
+  const o = await receiptData(req.params.id,req.customer.id);
+  if(!["paid","refunded"].includes(o.payment_status)) fail(409,"Ödəniş hələ təsdiqlənməyib.");
+  res.set({"Content-Disposition":'attachment; filename="'+o.label+'.pdf"', "Cache-Control":"private, no-store"})
+    .type("application/pdf").send(await receiptPdf(o));
+});
 store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
   const o = await orderDetails(req.params.id, req.customer.id);
   const esc = (v) =>
@@ -1148,6 +1155,7 @@ store.post("/subscribe", publicLimit, async (req, res) => {
     email,
     "Digione.az abunəliyini təsdiqlə",
     `Abunəliyi təsdiqləmək üçün bu keçidi açın: ${config.apiOrigin}/api/subscribe/confirm?token=${token}`,
+    { privateBody: "Abunəliyin təsdiqi" },
   );
   if (!result.sent)
     fail(503, "Təsdiq məktubu göndərilmədi. Bir az sonra yenidən cəhd edin.");

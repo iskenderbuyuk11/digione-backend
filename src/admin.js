@@ -1,4 +1,5 @@
 import { subscriptionAdmin } from "./product-subscriptions.js";
+import { mailAdmin } from "./mail-admin.js";
 import { extensionsAdmin } from "./extensions-admin.js";
 import { productSlug } from "./catalog-core.js";
 import {
@@ -59,6 +60,7 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
+admin.use("/mail", mailAdmin);
 admin.use("/extensions", extensionsAdmin);
 admin.use("/product-subscriptions", subscriptionAdmin);
 admin.use("/developer-access", developerAdmin);

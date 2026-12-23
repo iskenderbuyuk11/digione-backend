@@ -6,15 +6,18 @@ import postcss from "postcss";
 const read = (path) =>
   fs.readFile(new URL("../../frontend/" + path, import.meta.url), "utf8");
 const dashboard = postcss.parse(
-  await read("assets/css/customer-dashboard.css"),
+  await read("assets/css/profile-sections.css"),
 );
 const cart = postcss.parse(await read("assets/css/cart.css"));
 function property(css, width, selector, key) {
   let value;
   css.walkRules((rule) => {
-    if (!rule.selectors.includes(selector)) return;
+    // Profile layout is scoped to .cd-hub and shares its base rule with passes.
+    if (!rule.selectors.includes(selector) &&
+        !(selector === ".cx-grid" && (rule.selectors.includes(".cd-hub .cx-grid") ||
+          rule.selectors.includes(".cd-hub :is(.cx-grid, .cd-passes)")))) return;
     for (let p = rule.parent; p && p.type !== "root"; p = p.parent) {
-      if (p.type !== "atrule" || p.name !== "media") return;
+      if (p.type !== "atrule" || !["media","container"].includes(p.name)) return;
       for (const [, kind, size] of p.params.matchAll(
         /(min|max)-width:\s*(\d+)px/g,
       ))
@@ -29,7 +32,7 @@ test("family and gift grid collapses safely on narrow mobile but stays two colum
   for (const width of [320, 390, 600])
     assert.match(
       property(dashboard, width, ".cx-grid", "grid-template-columns"),
-      /minmax\(0,\s*1fr\)/,
+      /^minmax\(0,\s*1fr\)$/,
     );
   for (const width of [1024, 1440])
     assert.match(

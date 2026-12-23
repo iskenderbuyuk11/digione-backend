@@ -2,6 +2,26 @@ import nodemailer from "nodemailer";
 import { pool } from "./db.js";
 export const mailReady = () =>
   !!process.env.SMTP_HOST && !!process.env.SMTP_FROM;
+export function smtpTransport() {
+  const port = Number(process.env.SMTP_PORT || 587);
+  const secure = process.env.SMTP_SECURE
+    ? process.env.SMTP_SECURE === "true"
+    : port === 465;
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure,
+    requireTLS: !secure,
+    auth: process.env.SMTP_USER
+      ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+      : undefined,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 30000,
+    disableFileAccess: true,
+    disableUrlAccess: true,
+  });
+}
 export async function sendMail(
   to,
   subject,
@@ -17,26 +37,16 @@ export async function sendMail(
         subject,
         typeof privateBody === "string"
           ? privateBody
-          : privateBody ? "Təhlükəsiz şifrə bərpa məktubu; link saxlanılmır." : body,
+          : privateBody
+            ? "Təhlükəsiz şifrə bərpa məktubu; link saxlanılmır."
+            : body,
         status,
       ],
     )
   ).rows[0];
   if (!mailReady())
     return { sent: false, reason: "SMTP qoşulmayıb", id: row.id };
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: process.env.SMTP_SECURE
-      ? process.env.SMTP_SECURE === "true"
-      : port === 465,
-    auth: process.env.SMTP_USER
-      ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-      : undefined,
-    requireTLS: port !== 465,
-    connectionTimeout: 10000,
-  });
+  const transport = smtpTransport();
   try {
     await transport.sendMail({
       from: process.env.SMTP_FROM,

@@ -1,5 +1,6 @@
 import { legal } from "./legal.js";
 import { customerLegalGate } from "./legal-core.js";
+import { unsubscribe } from "./mail-worker.js";
 import express from "express";
 import compression from "compression";
 import { renderSeo, categorySlug, sitemap, robots } from "./seo.js";
@@ -195,8 +196,10 @@ export function createApp() {
       next();
     },
     apiLimit(),
-    csrf,
   );
+  // Public opt-out uses a per-message signature and never relies on cookies.
+  app.route("/api/mail/unsubscribe/:id/:token").get(unsubscribe).post(unsubscribe);
+  app.use("/api", csrf);
   app.use('/api/maintenance',maintenancePublic);
   app.use(maintenanceGuard((req,res)=>sendPage(res,'pages/maintenance.html')));
   app.get('/maintenance',async(req,res)=>{

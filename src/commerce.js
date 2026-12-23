@@ -797,9 +797,10 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
   );
   let personalEarned = 0;
   if (bonus.active) {
+    const cashback = Math.round((order.total_cents * Number(bonus.percent || 0)) / 100);
     const requestedAmount =
       items.reduce((s, i) => s + i.quantity * i.bonus_per_unit, 0) +
-      Math.round((order.total_cents * Number(bonus.percent || 0)) / 100) +
+      cashback +
       Math.round((order.total_cents * Number(order.loyalty_bonus_percent || 0)) / 100) +
       Number(bonus.campaignBonus || 0);
     const amount = Math.min(
@@ -809,13 +810,14 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
     personalEarned = Math.max(0, amount);
     if (amount > 0)
       await client.query(
-        "INSERT INTO bonus_ledger(customer_id,amount,reason,source_key,order_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        "INSERT INTO bonus_ledger(customer_id,amount,reason,source_key,order_id,cashback_points) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
         [
           order.customer_id,
           amount,
           "Tamamlanmış alış bonusu",
           `earned:${orderId}`,
           orderId,
+          Math.max(0, Math.min(amount, cashback)),
         ],
       );
   }
