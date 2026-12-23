@@ -344,7 +344,12 @@ async function buildPublicData() {
       ...s,
       url: footer[s.name.toLowerCase()] || s.url || null,
     })),
-    columns: footer.columns || [],
+    columns: (footer.columns || [])
+      .filter((c) => c.active !== false)
+      .map((c) => ({
+        ...c,
+        links: (c.links || []).filter((l) => l.active !== false),
+      })),
     payments: (footer.paymentMethods || []).filter(
       (p) =>
         p.supported === true &&

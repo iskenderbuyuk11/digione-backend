@@ -242,10 +242,27 @@ const fields = {
     f("logoLight", "İşıqlı rejim loqosu", "image"),
     f("logoDark", "Tünd rejim loqosu", "image"),
     f("favicon", "Favicon", "image"),
+    f("logoHeight", "Loqo ölçüsü (px)", "integer", { default: 32 }),
     f("tagline", "Şüar"),
     f("placeholder", "Axtarış yazısı"),
     f("popularCategoryIds", "Populyar kateqoriyalar", "categoryList"),
     f("links", "Naviqasiya menyuları", "links"),
+    f("sticky", "Sticky Header", "boolean", { default: true }),
+    f("headerHeight", "Header hündürlüyü (px)", "integer", { default: 72 }),
+    f("backgroundColor", "Fon rəngi"),
+    f("textColor", "Mətn rəngi"),
+    f("accentColor", "Vurğu rəngi"),
+    f("showSearch", "Axtarış çubuğu", "boolean", { default: true }),
+    f("showBonusButton", "Bonuslar düyməsi", "boolean", { default: true }),
+    f("showCartButton", "Səbət düyməsi", "boolean", { default: true }),
+    f("showThemeToggle", "Tema dəyişdirici", "boolean", { default: true }),
+    f("showSubnav", "Alt naviqasiya zolağı", "boolean", { default: true }),
+    f("ctaEnabled", "Xüsusi CTA düyməsi", "boolean", { default: false }),
+    f("ctaLabel", "CTA düymə mətni"),
+    f("ctaHref", "CTA keçidi", "url"),
+    f("mobileSticky", "Mobil Sticky Header", "boolean", { default: true }),
+    f("mobileShowSearch", "Mobildə axtarış çubuğu", "boolean", { default: true }),
+    f("mobileLogoHeight", "Mobil loqo ölçüsü (px)", "integer", { default: 26 }),
   ],
   footer: [
     f("about", "Brend haqqında", "textarea"),
@@ -263,6 +280,20 @@ const fields = {
     f("newsletterTitle", "Abunəlik başlığı"),
     f("newsletterDescription", "Abunəlik açıqlaması", "textarea"),
     f("paymentMethods", "Həqiqətən dəstəklənən ödəniş üsulları", "payments"),
+    f("showNewsletter", "Abunəlik bölməsi", "boolean", { default: true }),
+    f("showBrandColumn", "Brend sütunu", "boolean", { default: true }),
+    f("showSocials", "Sosial şəbəkə ikonları", "boolean", { default: true }),
+    f("showContactColumn", "Əlaqə sütunu", "boolean", { default: true }),
+    f("showSupportButton", "Canlı dəstək düyməsi", "boolean", { default: true }),
+    f("showPayments", "Ödəniş üsulu ikonları", "boolean", { default: true }),
+    f("backgroundColor", "Fon rəngi"),
+    f("textColor", "Mətn rəngi"),
+    f("accentColor", "Vurğu rəngi"),
+    f("fontSize", "Şrift ölçüsü (px)", "integer", { default: 14 }),
+    f("paddingY", "Şaquli boşluq (px)", "integer", { default: 48 }),
+    f("columnGap", "Sütun aralığı (px)", "integer", { default: 32 }),
+    f("mobileAccordion", "Mobildə akkordeon sütunlar", "boolean", { default: true }),
+    f("mobileCenterAlign", "Mobildə mərkəzləşdirilmiş görünüş", "boolean", { default: false }),
   ],
   settings: [
     f("name", "Saytın adı", "text", { default: "Digione.az" }),
@@ -834,11 +865,44 @@ export function validateEntity(collection, input, existing = {}) {
   )
     throw new HttpError(422, "Faiz 100-dən böyük ola bilməz.");
   if (collection === "coupons") value.code = value.code.trim().toUpperCase();
-  if (collection === "footer")
+  if (collection === "header" || collection === "footer") {
+    for (const colorKey of ["backgroundColor", "textColor", "accentColor"]) {
+      if (value[colorKey] && !/^#[a-f0-9]{6}$/i.test(value[colorKey]))
+        throw new HttpError(422, "Rəng dəyəri #RRGGBB formatında olmalıdır.");
+    }
+  }
+  if (collection === "header") {
+    if (
+      value.logoHeight < 20 ||
+      value.logoHeight > 64 ||
+      value.headerHeight < 56 ||
+      value.headerHeight > 104 ||
+      value.mobileLogoHeight < 18 ||
+      value.mobileLogoHeight > 48
+    )
+      throw new HttpError(
+        422,
+        "Header ölçü parametrləri icazə verilən aralıqda deyil.",
+      );
+  }
+  if (collection === "footer") {
+    if (
+      value.fontSize < 12 ||
+      value.fontSize > 18 ||
+      value.paddingY < 24 ||
+      value.paddingY > 96 ||
+      value.columnGap < 16 ||
+      value.columnGap > 64
+    )
+      throw new HttpError(
+        422,
+        "Footer şrift və boşluq parametrləri icazə verilən aralıqda deyil.",
+      );
     value.columns = value.columns.map((column, index) => ({
       ...column,
       id: `column-${index}`,
     }));
+  }
   if (collection === "reviews")
     value.rating = Number(value.rating || existing.rating || 0);
   if (collection === "news") {

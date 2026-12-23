@@ -346,7 +346,7 @@ support.post("/conversations/:id/action", async (req, res) => {
   res.json({ ok: true });
 });
 support.post("/conversations/:id/read", async (req, res) => {
-  await readConversation(req.support, req.params.id, req.body?.seq);
+  await readConversation(req.support, req.params.id, req.body?.seq, req.body?.deliveredOnly === true);
   res.json({ ok: true });
 });
 support.post("/conversations/:id/notes", messageLimit, async (req, res) => {
@@ -436,7 +436,7 @@ chat.post("/conversations/:id/handoff", messageLimit, async (req, res) => {
   res.json({ ok: true });
 });
 chat.post("/conversations/:id/read", async (req, res) => {
-  await readConversation(req.chat, req.params.id, req.body?.seq);
+  await readConversation(req.chat, req.params.id, req.body?.seq, req.body?.deliveredOnly === true);
   res.json({ ok: true });
 });
 chat.post("/conversations/:id/presence", async (req, res) => {

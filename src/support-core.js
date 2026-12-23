@@ -5,6 +5,8 @@ import { pool, transaction, fail } from "./db.js";
 import { hash, hmac, equal } from "./security.js";
 import { can } from "./modules.js";
 import { config } from "./config.js";
+import { publicData } from "./storefront.js";
+import { attachProducts } from "./support-products.js";
 
 export const uuid = (value) =>
   /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(
@@ -440,7 +442,7 @@ export async function transition(actor, id, action, target) {
     await publish(client, id, action);
   });
 }
-export async function readConversation(actor, id, seq) {
+export async function readConversation(actor, id, seq, deliveredOnly = false) {
   const value = Number(seq);
   if (!Number.isSafeInteger(value) || value < 0)
     fail(422, "Oxunma göstəricisi düzgün deyil.");
@@ -455,13 +457,18 @@ export async function readConversation(actor, id, seq) {
         )
       ).rows[0].seq,
     );
-    const column =
-      actor.kind === "operator" ? "operator_read_seq" : "customer_read_seq";
+    const side = actor.kind === "operator" ? "operator" : "customer";
+    const received = side + "_delivered_seq";
+    const read = side + "_read_seq";
+    const capped = Math.min(value, max);
+    if (capped <= Number(row[deliveredOnly ? received : read])) return;
     await client.query(
-      `UPDATE chat_conversations SET ${column}=greatest(${column},$2)${actor.kind !== "operator" ? ",customer_seen_at=now()" : ""} WHERE id=$1`,
-      [id, Math.min(value, max)],
+      `UPDATE chat_conversations SET ${received}=greatest(${received},$2)
+        ${deliveredOnly ? "" : `,${read}=$2`}
+        ${side === "customer" ? ",customer_seen_at=now()" : ""} WHERE id=$1`,
+      [id, capped],
     );
-    await publish(client, id, "read");
+    await publish(client, id, deliveredOnly ? "delivered" : "read");
   });
 }
 export async function messages(actor, id, { before, after } = {}) {
@@ -474,6 +481,13 @@ export async function messages(actor, id, { before, after } = {}) {
       [id, beforeSeq, afterSeq],
     )
   ).rows.reverse();
+  if (result.some((m) => m.sender === "ai" && /\/(?:category|product)\//i.test(m.body))) {
+    try {
+      attachProducts(result, (await publicData()).products);
+    } catch {
+      // Keep the original text accessible if the catalogue is temporarily offline.
+    }
+  }
   const operator = row.assigned_to
     ? (
         await pool.query(
