@@ -16,7 +16,7 @@ const shared = [
   "fonts/noto-sans-admin.woff2",
   "icons/favicon.svg",
   "icons/lucide.svg",
-  "images/hero",
+  "images",
   "js/branding.js",
   "js/legal-client.js",
   "js/page-loader.js",
@@ -29,7 +29,12 @@ await fs.cp(path.join(frontendRoot, "admin/assets"), path.join(stage, "assets"),
 for (const entry of shared) {
   const destination = path.join(stage, "shared", entry);
   await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.cp(path.join(frontendRoot, "assets", entry), destination, { recursive: true });
+  await fs.cp(path.join(frontendRoot, "assets", entry), destination, {
+    recursive: true,
+    filter: entry === "images"
+      ? (file) => !path.extname(file) || /\.(webp|png|jpe?g|avif|gif|svg)$/i.test(file)
+      : undefined,
+  });
 }
 
 const previous = stage + "-previous";

@@ -269,14 +269,24 @@ subscriptionAdmin.get(
     const page = Math.max(1, Math.min(100000, parseInt(req.query.page) || 1));
     const base=`FROM product_subscriptions s JOIN customers c ON c.id=s.customer_id`;
     const search=subscriptionFilters({q:req.query.q});
-    const [{rows},counts]=await Promise.all([
+    const [{rows},counts,forecast]=await Promise.all([
       pool.query(`${select},c.name AS customer_name,c.email AS customer_email,c.public_id AS customer_number
         ${base} WHERE ${where} ORDER BY s.expires_at DESC,s.id LIMIT 25 OFFSET $${values.length+1}`,[...values,(page-1)*25]),
-      pool.query(`SELECT ${statusSql} AS state,count(*)::integer AS n ${base} WHERE ${search.where} GROUP BY 1`,search.values)
+      pool.query(`SELECT ${statusSql} AS state,count(*)::integer AS n ${base} WHERE ${search.where} GROUP BY 1`,search.values),
+      pool.query(`WITH days AS (
+        SELECT (now() AT TIME ZONE 'Asia/Baku')::date+n AS day FROM generate_series(0,13) n
+      ), due AS (
+        SELECT (s.expires_at AT TIME ZONE 'Asia/Baku')::date AS day, count(*)::int AS count
+        ${base} WHERE ${where} AND s.status='active' AND s.expires_at > now()
+        AND s.expires_at < ((now() AT TIME ZONE 'Asia/Baku')::date+14)::timestamp AT TIME ZONE 'Asia/Baku'
+        GROUP BY 1
+      )
+      SELECT to_char(days.day,'DD.MM') AS day,coalesce(due.count,0) AS count
+      FROM days LEFT JOIN due USING(day) ORDER BY days.day`,values)
     ]);
     const stats=Object.fromEntries(counts.rows.map(r=>[r.state,r.n]));
     const total=req.query.status ? Number(stats[req.query.status])||0 : counts.rows.reduce((sum,x)=>sum+x.n,0);
-    res.set("Cache-Control","no-store").json({ rows, total, page, stats });
+    res.set("Cache-Control","no-store").json({ rows, total, page, stats, forecast:forecast.rows });
   },
 );
 const scope="product-subscriptions";

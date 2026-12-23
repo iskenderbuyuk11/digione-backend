@@ -518,7 +518,8 @@ mailAdmin.get("/history", async (req, res) => {
     coalesce('DGN-'||o.number,'TST-'||s.number,'DMO-'||d.number) order_number
     FROM email_outbox e LEFT JOIN customers c ON c.id=e.customer_id OR (e.kind='legacy' AND c.email=e.recipient)
     LEFT JOIN orders o ON o.id=e.order_id LEFT JOIN sandbox_payments s ON s.id=e.order_id LEFT JOIN demo_orders d ON d.id=e.order_id
-    WHERE ($1='' OR e.recipient ILIKE '%'||$1||'%' OR e.subject ILIKE '%'||$1||'%' OR e.customer_id::text=$1 OR c.public_id::text=ltrim($1,'#'))
+    WHERE ($1='' OR e.recipient ILIKE '%'||$1||'%' OR e.subject ILIKE '%'||$1||'%' OR e.customer_id::text=$1 OR c.public_id::text=ltrim($1,'#')
+      OR e.order_id::text=$1 OR ('DGN-'||o.number) ILIKE $1)
     ORDER BY e.created_at DESC,e.sequence_no DESC LIMIT 31 OFFSET $2`,
     [q, (page - 1) * 30],
   );

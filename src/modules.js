@@ -91,6 +91,10 @@ const fields = {
     f("seoDescription", "SEO açıqlaması", "textarea"),
     f("logo", "Loqo", "image"),
     image,
+    selector("adminIcon", "Paneldə kateqoriya ikonu", [
+      "", "gamepad-2", "gift", "wallet-cards", "music-2", "headphones", "clapperboard",
+      "code-xml", "crosshair", "shopping-bag", "star", "globe", "blocks"
+    ], {default: ""}),
     selector("game", "Oyun inteqrasiyası", ["", "pubg-mobile", "free-fire", "mobile-legends", "genshin-impact"], {
       default: "",
     }),

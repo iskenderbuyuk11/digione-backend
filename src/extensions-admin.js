@@ -116,8 +116,11 @@ extensionsAdmin.get("/gifts", async (req, res) => {
     `SELECT g.id,g.order_id,o.number,o.total_cents,s.name AS sender,s.email AS sender_email,
     s.public_id AS sender_number,r.name AS recipient,r.email AS recipient_email,r.public_id AS recipient_number,
     g.mode,g.anonymous,g.status,o.payment_status,g.created_at,g.ready_at,g.claimed_at,
-    (SELECT jsonb_agg(jsonb_build_object('name',i.name,'variant',i.variant_name,'quantity',i.quantity,'cents',i.unit_cents) ORDER BY i.id)
-       FROM order_items i WHERE i.order_id=o.id) AS items,
+    count(*) FILTER (WHERE g.ready_at IS NOT NULL) OVER()::int AS sent_count,
+    count(*) FILTER (WHERE g.claimed_at IS NOT NULL) OVER()::int AS received_count,
+    sum(o.total_cents) FILTER (WHERE o.payment_status='paid') OVER() AS paid_value,
+    (SELECT jsonb_agg(jsonb_build_object('name',i.name,'variant',i.variant_name,'quantity',i.quantity,'cents',i.unit_cents,'image',p.data->>'image') ORDER BY i.id)
+       FROM order_items i LEFT JOIN entities p ON p.collection='products' AND p.id=i.product_id WHERE i.order_id=o.id) AS items,
     (SELECT jsonb_agg(jsonb_build_object('status',h.status,'time',h.created_at) ORDER BY h.id)
        FROM order_history h WHERE h.order_id=o.id) AS history, count(*) OVER() AS total_count
     FROM order_gifts g JOIN orders o ON o.id=g.order_id JOIN customers s ON s.id=g.sender_id
@@ -131,6 +134,7 @@ extensionsAdmin.get("/gifts", async (req, res) => {
     total,
     page,
     hasMore: page * limit < total,
+    summary: { sent: rows[0]?.sent_count || 0, received: rows[0]?.received_count || 0, paid: rows[0]?.paid_value || 0 },
     settings: await extensionPolicy("gifts"),
   });
 });
