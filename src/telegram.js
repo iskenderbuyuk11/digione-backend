@@ -1,3 +1,12 @@
+import {
+  catalogMessage,
+  orderMessage,
+  walletMessage,
+  commandMessage,
+  ordersMessage,
+  helpMessage,
+  statusName,
+} from "./telegram-format.js";
 import { pool, transaction, audit } from "./db.js";
 import { config } from "./config.js";
 import { extensionPolicy, uuidPattern } from "./commerce-extensions.js";
@@ -98,7 +107,6 @@ export async function enqueueTelegram(
     [bot, eventKey, eventType, payload],
   );
 }
-const price = (value) => `${Number(value || 0).toFixed(2)} AZN`;
 function safeLink(path) {
   try {
     const url = new URL(path || "/", config.origin);
@@ -120,13 +128,6 @@ function photoUrl(value) {
     return "";
   }
 }
-const events = {
-  stockOut: "Stok bitdi",
-  restock: "Yenidən stokda",
-  newProduct: "Yeni məhsul",
-  priceChange: "Qiymət / endirim yeniləndi",
-  campaign: "Yeni kampaniya",
-};
 export function productSnapshot(p) {
   return {
     present: true,
@@ -267,52 +268,49 @@ async function orderSummary(client, idOrNumber) {
   if (!isUuid && !/^\d{1,18}$/.test(number)) return null;
   const order = (
     await client.query(
-      `SELECT o.id,o.number,o.customer_id,c.public_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
+      `SELECT o.id,o.number,o.created_at,c.public_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
       [isUuid ? id : number],
     )
   ).rows[0];
   if (!order) return null;
   order.items = (
     await client.query(
-      "SELECT name,quantity FROM order_items WHERE order_id=$1 ORDER BY id",
+      `SELECT i.name,i.quantity,i.variant_name,
+        coalesce(i.subscription_plan->>'duration',s.duration::text) AS duration,
+        coalesce(i.subscription_plan->>'unit',s.duration_unit) AS unit
+       FROM order_items i JOIN orders o ON o.id=i.order_id
+       LEFT JOIN product_subscriptions s ON s.id=o.renewal_subscription_id
+       WHERE i.order_id=$1 ORDER BY i.id`,
       [order.id],
     )
   ).rows;
   return order;
 }
-function orderText(order, payload = {}) {
-  return [
-    `DIGIONE · DGN-${order.number}`,
-    `${order.name} · #${order.public_id}`,
-    `Məbləğ: ${price(order.total_cents / 100)}`,
-    `Ödəniş: ${payload.paymentStatus || order.payment_status}`,
-    ...(order.payment_method === "wallet" ? ["Ödəniş üsulu: DIGIONE balansı"] : []),
-    `Status: ${payload.status || order.status}`,
-    ...order.items.map((i) => `${i.name} × ${i.quantity}`),
-  ]
-    .join("\n")
-    .slice(0, 3900);
-}
 async function renderEvent(row) {
   const p = row.payload;
   if (row.event_type === "commandReply")
-    return { text: String(p.text).slice(0, 3900) };
+    return { text: p.text, entities: p.entities || [] };
   if (row.bot === "orders") {
-    if (p.walletOperationId) return {text:`DIGIONE · Balans əməliyyatı\n${p.customerName} · ${p.customerId}\nDəyişiklik: ${p.delta>0?"+":""}${price(p.delta/100)}\nYeni balans: ${price(p.after/100)}\nID: ${p.walletOperationId}`.slice(0,3900)};
-    const o = await orderSummary(pool, p.orderId);
-    return o ? { text: orderText(o, p) } : null;
+    if (p.walletOperationId) {
+      const customer = (
+        await pool.query("SELECT public_id FROM customers WHERE id=$1", [
+          p.customerId,
+        ])
+      ).rows[0];
+      return walletMessage(
+        { ...p, customerId: customer?.public_id || p.customerId },
+        row.created_at,
+      );
+    }
+    const order = await orderSummary(pool, p.orderId);
+    return order
+      ? orderMessage(order, row.event_type, p, row.created_at)
+      : null;
   }
-  let message = `DIGIONE · ${events[row.event_type] || "Yenilik"}\n${p.name || ""}`;
-  if (row.event_type === "campaign")
-    message += p.description ? `\n${p.description}` : "";
-  else {
-    message += `\nQiymət: ${price(p.price)}`;
-    if (p.oldPrice > p.price)
-      message += ` · Əvvəl ${price(p.oldPrice)} (${Math.round((1 - p.price / p.oldPrice) * 100)}% endirim)`;
-    message += `\n${p.inStock ? "Stokda var" : "Stokda yoxdur"}`;
-  }
-  message += `\n${safeLink(p.url)}`;
-  return { text: message.slice(0, 1000), photo: photoUrl(p.image) };
+  return {
+    ...catalogMessage(row.event_type, p, safeLink(p.url)),
+    photo: photoUrl(p.image),
+  };
 }
 async function claimOutbox(bot) {
   return transaction(
@@ -376,6 +374,7 @@ export async function drainTelegram(
         {
           chat_id: cfg.chatId,
           text: content.text,
+          entities: content.entities,
           link_preview_options: { is_disabled: true },
         },
         fetcher,
@@ -384,7 +383,12 @@ export async function drainTelegram(
       ? await telegramRequest(
           cfg.token,
           "sendPhoto",
-          { chat_id: cfg.chatId, photo: content.photo, caption: content.text },
+          {
+            chat_id: cfg.chatId,
+            photo: content.photo,
+            caption: content.text,
+            caption_entities: content.entities,
+          },
           fetcher,
         )
       : await sendText();
@@ -472,17 +476,10 @@ export async function processTelegramUpdate(update, cfg) {
                 "SELECT number,status,payment_status,total_cents FROM orders ORDER BY created_at DESC LIMIT 8",
               )
             ).rows;
-            reply = rows.length
-              ? rows
-                  .map(
-                    (o) =>
-                      `DGN-${o.number} · ${o.status} · ${o.payment_status} · ${price(o.total_cents / 100)}`,
-                  )
-                  .join("\n")
-              : "Sifariş yoxdur.";
+            reply = ordersMessage(rows);
           } else if (command === "/order") {
             const o = await orderSummary(client, number);
-            reply = o ? orderText(o) : "Sifariş tapılmadı.";
+            reply = o ? orderMessage(o) : "Sifariş tapılmadı.";
           } else if (["/accept", "/status"].includes(command)) {
             const next = command === "/accept" ? "preparing" : status;
             if (
@@ -523,13 +520,14 @@ export async function processTelegramUpdate(update, cfg) {
                     o.id,
                     { status: next, updateId },
                   );
-                  reply = `DGN-${o.number} · ${next}`;
+                  reply = commandMessage(
+                    `DGN-${o.number} · ${statusName(next)}`,
+                    true,
+                  );
                 }
               }
             }
-          } else if (command.startsWith("/"))
-            reply =
-              "/orders — son sifarişlər\n/order DGN-123 — məlumat\n/accept DGN-123 — qəbul et\n/status DGN-123 preparing|delivering|completed|cancelled|failed [qeyd]";
+          } else if (command.startsWith("/")) reply = helpMessage();
           await client.query("RELEASE SAVEPOINT telegram_command");
         } catch (error) {
           await client.query("ROLLBACK TO SAVEPOINT telegram_command");
@@ -543,7 +541,7 @@ export async function processTelegramUpdate(update, cfg) {
             "orders",
             `telegram-reply:${updateId}`,
             "commandReply",
-            { text: reply },
+            typeof reply === "string" ? commandMessage(reply) : reply,
           );
           await audit(
             client,

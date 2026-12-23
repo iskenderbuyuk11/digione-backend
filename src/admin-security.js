@@ -1,3 +1,4 @@
+import { securityMessage } from "./telegram-format.js";
 import crypto from "node:crypto";
 import net from "node:net";
 import { Router } from "express";
@@ -53,31 +54,18 @@ function userAgentInfo(value = "") {
   return { userAgent: ua, browser, operatingSystem, device };
 }
 
-async function sendTelegram(text) {
+async function sendTelegram({ text, entities }) {
   if (!envToken || !envChat) return false;
   try {
     const response = await fetch(`https://api.telegram.org/bot${envToken}/sendMessage`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: envChat, text, disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: envChat, text, entities, link_preview_options: { is_disabled: true } }),
       signal: AbortSignal.timeout(5000),
     });
     return response.ok;
   } catch { return false; }
 }
-
-function bakuTime(value = new Date()) {
-  return new Intl.DateTimeFormat("az-AZ", {
-    timeZone: "Asia/Baku", dateStyle: "short", timeStyle: "medium",
-  }).format(value);
-}
-
-const eventNames = {
-  page_view: "Admin səhifəsi açıldı", login_failed: "Yanlış admin şifrəsi",
-  login_success: "Admin girişi uğurlu oldu", login_blocked: "Admin girişi bloklandı",
-  mfa_failed: "2FA təsdiqi uğursuz oldu", mfa_success: "2FA təsdiqi uğurlu oldu",
-  suspicious_activity: "Şübhəli admin aktivliyi", telegram_test: "Telegram test bildirişi",
-};
 
 async function geoLookup(ip, key) {
   try {
@@ -101,19 +89,9 @@ async function geoLookup(ip, key) {
   }
 }
 
-async function deliverEvent(row, notification) {
+async function deliverEvent(row) {
   try {
-    const lines = [
-      `🔐 DIGIONE · ${eventNames[row.event_type] || "Təhlükəsizlik hadisəsi"}`,
-      `Nəticə: ${row.status === "success" ? "Uğurlu" : row.status === "failed" ? "Uğursuz" : row.status === "blocked" ? "Bloklandı" : row.status === "sent" ? "Göndərildi" : "Qeyd edildi"}`,
-      `IP: ${row.ip}`,
-      `Məkan: ${row.city || "Naməlum şəhər"}${row.country ? `, ${row.country}` : ""}`,
-      `Cihaz: ${row.device} · ${row.operating_system}`,
-      `Brauzer: ${row.browser}`,
-      `Ardıcıl uğursuz cəhd: ${row.failures}`,
-      `Vaxt (Bakı): ${bakuTime(row.created_at)}`,
-    ];
-    if (notification) await sendTelegram(lines.join("\n"));
+    await sendTelegram(securityMessage(row));
   } catch { /* Notifications must not affect the main login flow. */ }
 }
 
@@ -152,7 +130,7 @@ export async function recordAdminSecurityEvent(req, eventType, status, options =
         const fresh = await pool.query("SELECT * FROM admin_security_events WHERE id=$1", [row.id]);
         if (fresh.rows[0]) notificationRow = fresh.rows[0];
       } catch {}
-      await deliverEvent(notificationRow, true);
+      await deliverEvent(notificationRow);
     })();
     return { ip, ipKey: key, failures, lockedUntil: ipState.locked_until, row };
   } catch {
@@ -206,7 +184,18 @@ export function adminSecurityRouter() {
   router.post("/test-telegram",async (req,res) => {
     if (!envToken || !envChat) return res.status(409).json({error:"TELEGRAM_BOT_TOKEN və TELEGRAM_CHAT_ID server .env faylında təyin edilməyib."});
     const ip = clientIp(req);
-    const sent = await sendTelegram(["✅ DIGIONE · Telegram bağlantısı hazırdır","Bu test bildirişi admin panelindən göndərildi.",`IP: ${ip}`,`Vaxt (Bakı): ${bakuTime()}`].join("\n"));
+    const key = hashIp(ip);
+    const cachedLocation = async () => (await pool.query(
+      "SELECT country,city FROM admin_security_geo_cache WHERE ip_key=$1 AND expires_at>now()", [key],
+    )).rows[0];
+    let location = await cachedLocation();
+    if (!location && !ip.startsWith("127.") && ip !== "::1") {
+      await geoLookup(ip, key);
+      location = await cachedLocation();
+    }
+    const sent = await sendTelegram(securityMessage({
+      event_type: "telegram_test", ip, ...location, created_at: new Date(),
+    }));
     await recordAdminSecurityEvent(req,"telegram_test",sent?"sent":"warning",{adminId:req.admin.id});
     if (!sent) return res.status(502).json({error:"Telegram-a göndərmək alınmadı. Botu başladın, Chat ID-ni və serverin internet çıxışını yoxlayın."});
     res.json({ok:true});

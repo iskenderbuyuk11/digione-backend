@@ -11,6 +11,8 @@ assert.ok(
 );
 process.env.DATABASE_URL = database.href;
 process.env.NODE_ENV = "test";
+process.env.TELEGRAM_BOT_TOKEN = "";
+process.env.TELEGRAM_CHAT_ID = "";
 const { pool, transaction } = await import("../src/db.js");
 const { migrate } = await import("../scripts/migrate.js");
 const { seed } = await import("../scripts/seed.js");
@@ -376,6 +378,25 @@ test("Telegram catalog baseline, deduplication, retry and fixed chat using mocks
   assert.equal(await drainTelegram("catalog", { env, fetcher: mock }), 0);
   assert.equal(calls.length, 2);
   assert.ok(calls.every((x) => x.chat_id === "-10012345"));
+  assert.ok(calls.every((x) => x.entities[0].type === "bold"));
+  p = { ...p, inStock: true, image: "https://digione.az/image.png" };
+  await scanTelegramCatalog(data);
+  assert.equal(
+    await drainTelegram("catalog", {
+      env,
+      fetcher: async (_, options) => {
+        const body = JSON.parse(options.body);
+        calls.push(body);
+        if (body.photo)
+          return Response.json({ ok: false, error_code: 400 }, { status: 400 });
+        return Response.json({ ok: true, result: {} });
+      },
+    }),
+    1,
+  );
+  assert.equal(calls[2].caption, calls[3].text);
+  assert.deepEqual(calls[2].caption_entities, calls[3].entities);
+  assert.match(calls[3].text, /🟢 Yenidən stokda/);
 });
 test("Telegram order outbox, denied unknown admin, no fake payment and replay protection", async () => {
   await policy("telegram-orders", { enabled: true, commands: true });
@@ -435,4 +456,87 @@ test("Telegram order outbox, denied unknown admin, no fake payment and replay pr
     ),
     1,
   );
+  await processTelegramUpdate(
+    update(4, 101, -10042, "/order DGN-" + unpaid.number),
+    cfg,
+  );
+  const calls = [];
+  await drainTelegram("orders", {
+    env: {
+      TELEGRAM_ADMIN_BOT_TOKEN: cfg.token,
+      TELEGRAM_ADMIN_CHAT_ID: cfg.chatId,
+    },
+    fetcher: async (_, options) => {
+      calls.push(JSON.parse(options.body));
+      return Response.json({ ok: true, result: {} });
+    },
+  });
+  const first = calls.find((x) =>
+    x.text.startsWith("✅ Yeni rəqəmsal sifariş"),
+  );
+  assert.match(first.text, /📦 Məhsul: qa-stage2-digital/);
+  assert.ok(first.entities.some((e) => e.type === "code"));
+  assert.ok(
+    calls.some(
+      (x) =>
+        x.text.startsWith("🧾 Sifariş məlumatları") && x.entities.length > 1,
+    ),
+  );
+  assert.ok(
+    calls.every(
+      (x) => x.chat_id === cfg.chatId && !x.text.includes("QA-CODE-"),
+    ),
+  );
+});
+
+test("Security login and test sendMessage requests both conceal IP and location", async (t) => {
+  const express = (await import("express")).default;
+  const { setTimeout: delay } = await import("node:timers/promises");
+  process.env.TELEGRAM_BOT_TOKEN = "123:fake-test-token";
+  process.env.TELEGRAM_CHAT_ID = "-10042";
+  t.after(() => {
+    process.env.TELEGRAM_BOT_TOKEN = "";
+    process.env.TELEGRAM_CHAT_ID = "";
+  });
+  const { adminSecurityRouter, recordAdminSecurityEvent } =
+    await import("../src/admin-security.js?mockTelegram");
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "https://api.ipapi.is/")
+      return Response.json({
+        location: { city: "Bakı", country: "Azərbaycan" },
+      });
+    assert.match(url, /fake-test-token\/sendMessage$/);
+    calls.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  });
+  const ip = "192.0.2.74";
+  const app = express();
+  app.use((req, res, next) => {
+    req.admin = { ...admin, role_id: "super_admin" };
+    Object.defineProperty(req.socket, "remoteAddress", {
+      value: ip,
+      configurable: true,
+    });
+    next();
+  });
+  app.use(adminSecurityRouter());
+  await supertest(app).post("/test-telegram").expect(200);
+  await recordAdminSecurityEvent(
+    { socket: { remoteAddress: ip }, ip },
+    "login_success",
+    "success",
+    { adminId: admin.id },
+  );
+  for (let i = 0; i < 50 && calls.length < 2; i++) await delay(10);
+  assert.equal(calls.length, 2);
+  for (const body of calls) {
+    assert.equal(body.chat_id, "-10042");
+    assert.deepEqual(
+      body.entities
+        .filter((e) => e.type === "spoiler")
+        .map((e) => body.text.slice(e.offset, e.offset + e.length)),
+      [ip, "Bakı, Azərbaycan"],
+    );
+  }
 });
