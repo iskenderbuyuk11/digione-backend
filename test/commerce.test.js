@@ -642,6 +642,31 @@ test("Signed webhook is checked, delivery is atomic and event replay cannot doub
     409,
   );
 });
+test("Order workspace searches, excludes private codes, and serves authorized receipts", async () => {
+  const path = "/api/admin/orders";
+  const detail = await owner.get(path + "/" + paidOrder.id).expect(200);
+  assert.equal(detail.body.items[0].delivered, 1);
+  assert.ok(!detail.body.codes);
+  assert.equal(detail.body.payments.length, 1);
+  assert.ok(Array.isArray(detail.body.emails));
+  for (const q of ["DGN-" + paidOrder.number, "#" + detail.body.public_id, customerId, "buyer@test.example", "Müştərisi"]) {
+    const list = await owner.get(path).query({q, paymentStatus:"paid", limit:1}).expect(200);
+    assert.equal(list.body.items[0].id, paidOrder.id);
+    assert.equal(Number(list.body.summary.paid), paidOrder.total_cents);
+  }
+  const day = new Date(Date.parse(detail.body.created_at) + 4 * 3600000).toISOString().slice(0,10);
+  const onDay = await owner.get(path).query({from:day,to:day,q:paidOrder.id}).expect(200);
+  assert.equal(onDay.body.total,1);
+  await owner.get(path).query({from:"2025-02-30"}).expect(422);
+  const receipt = path + "/" + paidOrder.id + "/receipt.pdf";
+  await owner.get(receipt).expect("content-type", /application\/pdf/).expect("content-disposition", /inline/).expect(200);
+  await owner.get(receipt + "?download=1").expect("content-disposition", /attachment/).expect(200);
+  await customer.get(receipt).expect(401);
+  const bulk = {ids:[paidOrder.id],status:"cancelled",confirmed:true};
+  await send(owner,"post","admin/orders/bulk",bulk).expect(409);
+  await send(owner,"post","admin/orders/bulk",{...bulk,status:"completed"}).expect(422);
+});
+
 test("Manual stock and bonus adjustments are transactional and auditable", async () => {
   const key = crypto.randomUUID(),
     body = { items: [{ id: manualId, quantity: 1 }], idempotencyKey: key };
@@ -649,6 +674,13 @@ test("Manual stock and bonus adjustments are transactional and auditable", async
     repeat = await send(customer, "post", "customer/orders", body);
   assert.equal(first.status, 201);
   assert.equal(first.body.order.id, repeat.body.order.id);
+  await send(owner, "post", "admin/orders/bulk", {
+    ids: [first.body.order.id, paidOrder.id],
+    confirmed: true,
+    status: "cancelled",
+  }).expect(409);
+  const unchanged = await owner.get("/api/admin/orders/" + first.body.order.id).expect(200);
+  assert.equal(unchanged.body.status, "pending");
   assert.equal(
     (await owner.get("/api/admin/products/" + manualId)).body.data.stock,
     9,

@@ -5,6 +5,8 @@ import {
   refundSubscriptionPeriods,
 } from "./product-subscriptions.js";
 import { cartIdentity, selectVariant } from "./catalog-core.js";
+import { extensionPolicy } from "./commerce-extensions.js";
+import { activeOffers,offerPrice } from "./upsell.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
 import { pool, transaction, audit, notification, fail } from "./db.js";
@@ -171,6 +173,9 @@ async function prepareCart(customer, input, client, reserve = false) {
     .filter(effective);
   const items = [];
   const seen = new Set();
+  const offers = input.items.length>1
+    ? activeOffers(await extensionPolicy("upsell",client),new Set(input.items.map(i=>cartIdentity(i.id).id)))
+    : new Map();
   let subtotal = 0;
   for (const item of [...input.items].sort((a, b) =>
     String(a.id).localeCompare(String(b.id)),
@@ -218,12 +223,15 @@ async function prepareCart(customer, input, client, reserve = false) {
     const gameAccount = reserve && requiresGameId
         ? validateGameAccount(game, input.gameAccounts?.[game] || (game === "pubg-mobile" ? input.gameAccount : null), customer.id)
         : {};
-    const price = await discountPrice(
+    const normal = await discountPrice(
       { ...selected, id: row.id },
       client,
       rules,
     );
     const automatic = row.data.delivery === "automatic";
+    const rule=offers.get(row.id);
+    const offered=offerPrice(rule,normal);
+    const price=offered>=cents(selected.costPrice||0) ? offered : normal;
     if (price < cents(selected.costPrice || 0))
       fail(422, `${row.data.name}: satış qiyməti maya dəyərindən aşağıdır.`);
     let available;
@@ -249,7 +257,8 @@ async function prepareCart(customer, input, client, reserve = false) {
         Number.isFinite(selected.costPrice) && selected.costPrice >= 0,
       quantity: item.quantity,
       unit: price,
-      subscriptionPlan: subscriptionPlan(selected, price),
+      offerId: price===offered ? rule?.id : null,
+      subscriptionPlan: subscriptionPlan(selected, normal),
       codes: available,
       gameAccount,
       requiresGameId,
@@ -502,7 +511,7 @@ export async function createOrder(customer, input) {
     await insertGift(client, order, gift);
     for (const item of items) {
       await client.query(
-        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan,upsell_offer_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
         [
           order.id,
           item.id,
@@ -518,6 +527,7 @@ export async function createOrder(customer, input) {
           item.costCents,
           item.costRecorded,
           item.subscriptionPlan,
+          item.offerId,
         ],
       );
       if (item.codes) {

@@ -250,6 +250,51 @@ test("System: CSV exports enforce permission and neutralize spreadsheet formulas
   assert.ok(r.text.includes("Təhlükəsiz kart"));
   assert.ok(!r.text.includes("password_hash"));
 });
+test("System: export scopes, typed Excel columns and scoped filter parity", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const selected = await owner
+    .get("/api/admin/export/orders")
+    .query({ format: "xlsx", scope: "selected", id: order, q: "no-such-name" })
+    .buffer(true)
+    .parse((response, done) => {
+      const chunks = [];
+      response.on("data", chunk => chunks.push(chunk));
+      response.on("end", () => done(null, Buffer.concat(chunks)));
+    });
+  assert.equal(selected.status, 200);
+  assert.match(selected.headers["content-type"], /spreadsheetml/);
+  assert.match(selected.headers["content-disposition"], /orders\.xlsx/);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(selected.body);
+  const sheet = book.worksheets[0];
+  assert.equal(sheet.views[0].ySplit, 1);
+  assert.equal(sheet.autoFilter, "A1:N2");
+  assert.equal(sheet.getCell("N2").value, order);
+  assert.equal(sheet.getCell("N2").numFmt, "@");
+  assert.equal(sheet.getCell("M2").value, 10);
+  assert.match(sheet.getCell("M2").numFmt, /AZN/);
+  assert.match(sheet.getCell("M3").formula, /SUBTOTAL/);
+  assert.ok(sheet.getCell("C2").value instanceof Date);
+  assert.ok(sheet.getCell("B2").fill.fgColor.argb);
+  const filtered = await owner.get("/api/admin/export/orders?scope=filtered&status=cancelled");
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.text.charCodeAt(0), 0xfeff);
+  assert.ok(!filtered.text.includes(order));
+  assert.ok((await owner.get("/api/admin/export/orders?scope=all&status=cancelled")).text.includes(order));
+  assert.equal((await owner.get("/api/admin/export/orders?scope=selected")).status, 422);
+  assert.equal((await owner.get("/api/admin/export/orders?format=html")).status, 422);
+  assert.equal(csvCell("\t=2+2"), '"\'\t=2+2"');
+  assert.equal(csvCell("12345678901234567890"), '"\'12345678901234567890"');
+});
+test("System: CSV reports expose only the requested resource", async () => {
+  for(const key of ["products", "categories", "subcategories", "reviews", "payments", "customers",
+    "notifications", "audit", "demo-orders", "sandbox-payments", "gifts", "product-subscriptions"]) {
+    const r = await owner.get("/api/admin/export/" + key).query({format:"csv"});
+    assert.equal(r.status, 200, key + " " + r.text.slice(0,100));
+    assert.match(r.headers["content-type"], /text\/csv/);
+    assert.doesNotMatch(r.text,/password_hash|token_ciphertext|token_hash/);
+  }
+});
 test("System: admin sorting uses a strict allowlist and operations data is admin only", async () => {
   assert.equal((await owner.get("/api/admin/products?sort=name")).status, 200);
   assert.equal(

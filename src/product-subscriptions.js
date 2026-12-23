@@ -3,6 +3,8 @@ import { getConfig } from "./security.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
 import { Router } from "express";
 import { requirePermission } from "./modules.js";
+import { statusSql, subscriptionFilters } from "./sales-filters.js";
+import { z } from "zod";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function checkId(id) {
@@ -143,8 +145,6 @@ export async function refundSubscriptionPeriods(client, orderId) {
     [orderId],
   );
 }
-const statusSql =
-  "CASE WHEN s.status<>'active' THEN s.status WHEN s.expires_at<=now() THEN 'expired' WHEN s.expires_at<=now()+interval '7 days' THEN 'expiring' ELSE 'active' END";
 const select = `SELECT s.*, ${statusSql} AS current_status,
  CASE WHEN s.status='active' AND s.expires_at<=now() THEN s.expiry_action ELSE s.status END AS access_status,
  (SELECT o.id FROM orders o WHERE o.renewal_subscription_id=s.id AND o.status='pending' AND o.payment_status='unpaid' LIMIT 1) AS pending_order_id,
@@ -265,30 +265,57 @@ subscriptionAdmin.get(
   "/",
   requirePermission("product-subscriptions"),
   async (req, res) => {
-    const q = String(req.query.q || "").slice(0, 200),
-      status = String(req.query.status || "");
+    const {where,values}=subscriptionFilters(req.query);
     const page = Math.max(1, Math.min(100000, parseInt(req.query.page) || 1));
-    const args = [q, status, (page - 1) * 25];
-    const rows = (
-      await pool.query(
-        `${select},c.name AS customer_name,c.email AS customer_email,count(*) OVER() AS total_count
-    FROM product_subscriptions s JOIN customers c ON c.id=s.customer_id
-    WHERE ($1='' OR s.name ILIKE '%'||$1||'%' OR c.name ILIKE '%'||$1||'%' OR c.email ILIKE '%'||$1||'%' OR s.id::text ILIKE '%'||$1||'%')
-    AND ($2='' OR ${statusSql}=$2) ORDER BY s.expires_at DESC,s.id LIMIT 25 OFFSET $3`,
-        args,
-      )
-    ).rows;
-    res.json({ rows, total: Number(rows[0]?.total_count || 0), page });
+    const base=`FROM product_subscriptions s JOIN customers c ON c.id=s.customer_id`;
+    const search=subscriptionFilters({q:req.query.q});
+    const [{rows},counts]=await Promise.all([
+      pool.query(`${select},c.name AS customer_name,c.email AS customer_email,c.public_id AS customer_number
+        ${base} WHERE ${where} ORDER BY s.expires_at DESC,s.id LIMIT 25 OFFSET $${values.length+1}`,[...values,(page-1)*25]),
+      pool.query(`SELECT ${statusSql} AS state,count(*)::integer AS n ${base} WHERE ${search.where} GROUP BY 1`,search.values)
+    ]);
+    const stats=Object.fromEntries(counts.rows.map(r=>[r.state,r.n]));
+    const total=req.query.status ? Number(stats[req.query.status])||0 : counts.rows.reduce((sum,x)=>sum+x.n,0);
+    res.set("Cache-Control","no-store").json({ rows, total, page, stats });
   },
 );
+const scope="product-subscriptions";
+subscriptionAdmin.get("/:id/events",requirePermission(scope), async(req,res)=>{
+  checkId(req.params.id);
+  const page=Math.max(1,Math.min(100000,parseInt(req.query.page)||1));
+  const {rows}=await pool.query(`SELECT created_at,actor_name,action,details
+    FROM audit_logs WHERE resource='product-subscriptions' AND record_id=$1
+    ORDER BY created_at DESC,id DESC LIMIT 26 OFFSET $2`,[req.params.id,(page-1)*25]);
+  res.json({rows:rows.slice(0,25),hasMore:rows.length>25});
+});
+subscriptionAdmin.post("/:id/notify",requirePermission(scope,"update"),async(req,res)=>{
+  checkId(req.params.id);
+  const message=String(req.body?.message??"").trim();
+  if(!message||message.length>500) fail(422,"Bildiriş 1–500 simvol olmalıdır.");
+  await transaction(async client=>{
+    const {rows:[s]}=await client.query("SELECT customer_id,name FROM product_subscriptions WHERE id=$1",[req.params.id]);
+    if(!s)fail(404,"Abunəlik tapılmadı.");
+    const result=await notification(client,{kind:"order",customerId:s.customer_id,title:("Abunəlik · "+s.name).slice(0,120),message});
+    if(!result.rowCount)fail(409,"Müştəri bildirişləri parametrlərdə söndürülüb.");
+    await audit(client,req.admin,"subscription_notified",scope,req.params.id);
+  });
+  res.json({ok:true});
+});
+const change=z.union([
+  z.object({status:z.enum(["active","suspended","cancelled"])}).strict(),
+  z.object({extendDays:z.number().int().min(1).max(3650)}).strict(),
+  z.object({renewalCents:z.number().int().min(1).max(100000000),duration:z.number().int().min(1).max(3650),
+   unit:z.enum(["day","week","month","year"]),expiryAction:z.enum(["expired","suspended"]),
+   autoRenew:z.boolean()}).strict().refine(d=>(d.unit!=="month"||d.duration<=120)&&(d.unit!=="year"||d.duration<=10))
+]);
 subscriptionAdmin.patch(
   "/:id",
   requirePermission("product-subscriptions", "update"),
   async (req, res) => {
     checkId(req.params.id);
-    const status = req.body?.status;
-    if (!["active", "suspended", "cancelled"].includes(status))
-      fail(422, "Status yanlışdır.");
+    const result=change.safeParse(req.body);
+    if(!result.success)fail(422,"Abunəlik məlumatlarını və müddəti yoxlayın.");
+    const d=result.data;
     await transaction(async (client) => {
       const s = (
         await client.query(
@@ -297,6 +324,20 @@ subscriptionAdmin.patch(
         )
       ).rows[0];
       if (!s) fail(404, "Abunəlik tapılmadı.");
+      const pending=await client.query("SELECT 1 FROM orders WHERE renewal_subscription_id=$1 AND status='pending' AND payment_status='unpaid'",[s.id]);
+      if(pending.rowCount)fail(409,"Əvvəlcə açıq yenilənmə sifarişini tamamlayın və ya ləğv edin.");
+      if(d.extendDays){
+        if(s.status!=="active")fail(409,"Əvvəlcə abunəliyi aktiv edin.");
+        const end=extendPeriod(Math.max(Date.now(),+s.expires_at),d.extendDays,"day");
+        await client.query("UPDATE product_subscriptions SET expires_at=$2,updated_at=now() WHERE id=$1",[s.id,end]);
+        return audit(client,req.admin,"subscription_extended",scope,s.id,{from:s.expires_at,to:end,days:d.extendDays});
+      }
+      if(d.renewalCents){
+        await client.query(`UPDATE product_subscriptions SET renewal_cents=$2,duration=$3,duration_unit=$4,
+         expiry_action=$5,auto_renew_available=$6,updated_at=now() WHERE id=$1`,[s.id,d.renewalCents,d.duration,d.unit,d.expiryAction,d.autoRenew]);
+        return audit(client,req.admin,"subscription_edited",scope,s.id,{...d,previousCents:s.renewal_cents});
+      }
+      const status=d.status;
       await client.query(
         "UPDATE product_subscriptions SET status=$2,updated_at=now() WHERE id=$1",
         [s.id, status],

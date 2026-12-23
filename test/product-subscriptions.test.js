@@ -205,3 +205,36 @@ test("paid purchase, ownership, renewal idempotency, cancellation and refund", a
     { status: 409 },
   );
 });
+
+test("subscription management checks permissions, records changes and notifies only the owner",async()=>{
+  const express=(await import("express")).default;
+  const request=(await import("supertest")).default;
+  const {subscriptionAdmin}=await import("../src/product-subscriptions.js");
+  const app=express();
+  let role="super_admin";
+  app.use(express.json(),(req,res,next)=>{
+    req.admin={...admin,role_id:role};
+    next();
+  },subscriptionAdmin);
+  app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.message}));
+  const client=request(app);
+  const list=await client.get("/?q=subscription&status=active").expect(200);
+  assert.equal(list.body.stats.active,1);
+  const row=list.body.rows[0],url="/"+row.id;
+  role="viewer";
+  await client.patch(url).send({extendDays:12}).expect(403);
+  role="super_admin";
+  await client.patch(url).send({extendDays:0}).expect(422);
+  await client.patch(url).send({extendDays:12}).expect(200);
+  await client.patch(url).send({duration:1,unit:"month",renewalCents:900,autoRenew:false,expiryAction:"expired"}).expect(200);
+  const changed=(await listCustomerSubscriptions(customer.id)).find(s=>s.id===row.id);
+  assert.equal(+changed.expires_at,+extendPeriod(row.expires_at,12,"day"));
+  assert.equal(changed.renewal_cents,900);
+  const message=randomUUID();
+  await client.post(url+"/notify").send({message}).expect(200);
+  const {rows}=await pool.query("SELECT customer_id FROM notifications WHERE message=$1",[message]);
+  assert.deepEqual(rows,[{customer_id:customer.id}]);
+  await client.patch(url).send({status:"cancelled"}).expect(200);
+  const events=await client.get(url+"/events").expect(200);
+  assert.equal(events.body.rows.length,4);
+});

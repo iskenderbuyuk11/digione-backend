@@ -1,3 +1,4 @@
+import { exportQuery, sendTable } from "./table-export.js";
 import { Router } from "express";
 import { z } from "zod";
 import multer from "multer";
@@ -418,72 +419,80 @@ r.post("/wheel-review", perm("publish"), async (req, res) => {
   res.json({ ok: true });
 });
 r.get("/acceptances", perm("read", "legal-acceptances"), async (req, res) => {
+  const pdf = req.query.format === "pdf";
+  const request = req.query.format && !pdf ? exportQuery(req.query) : null;
+  const query = request ? request.filters : req.query;
   const params = [
-    String(req.query.actor || "").slice(0, 80),
-    String(req.query.operation || "").slice(0, 100),
-    String(req.query.context || "").slice(0, 60),
+    String(query.actor || "").slice(0, 80),
+    String(query.operation || "").slice(0, 100),
+    String(query.context || "").slice(0, 60),
   ];
+  const base =
+    " FROM legal_acceptances a JOIN legal_document_versions v ON v.id=a.version_id JOIN legal_documents d ON d.id=a.document_id WHERE ($1='' OR a.actor_id=$1) AND ($2='' OR a.operation_id=$2) AND ($3='' OR a.context=$3)";
+  const order = "a.accepted_at DESC,a.id";
+  if (request)
+    return sendTable(
+      res,
+      request,
+      {
+        file: "legal-acceptances",
+        id: "a.id",
+        order,
+        values: params,
+        sql:
+          "SELECT a.id,a.actor_type,a.actor_id,v.title,a.version,a.content_hash,a.accepted_at,a.context,a.kind,a.page,a.operation_id" +
+          base,
+        columns: [
+          ["id", "Qeyd ID-si", "text", 42],
+          ["actor_type", "İstifadəçi növü"],
+          ["actor_id", "İstifadəçi ID-si", "text", 42],
+          ["title", "Sənəd", "text", 40],
+          ["version", "Versiya"],
+          ["content_hash", "Məzmun izi (content_hash)", "text", 60],
+          ["accepted_at", "Qəbul vaxtı", "date"],
+          ["context", "Kontekst"],
+          ["kind", "Növ"],
+          ["page", "Səhifə"],
+          ["operation_id", "Əməliyyat ID-si", "text", 42],
+        ],
+      },
+      (client, details) =>
+        legalAudit(
+          client,
+          req.admin,
+          "acceptances-export",
+          "acceptances",
+          details,
+        ),
+    );
+  const page = pdf
+    ? 1
+    : Math.min(1000000, Math.max(1, parseInt(query.page) || 1));
+  const limit = pdf ? 5000 : 30;
   const items = (
     await pool.query(
-      `SELECT a.*,v.title,d.slug FROM legal_acceptances a JOIN legal_document_versions v ON v.id=a.version_id JOIN legal_documents d ON d.id=a.document_id WHERE ($1='' OR a.actor_id=$1) AND ($2='' OR a.operation_id=$2) AND ($3='' OR a.context=$3) ORDER BY a.accepted_at DESC LIMIT 5000`,
-      params,
+      "SELECT a.*,v.title,d.slug,count(*) OVER()::int full_count" +
+        base +
+        " ORDER BY " +
+        order +
+        " LIMIT $4 OFFSET $5",
+      [...params, limit, (page - 1) * limit],
     )
   ).rows;
   await legalAudit(
     pool,
     req.admin,
-    req.query.format ? "acceptances-export" : "acceptances-read",
+    pdf ? "acceptances-export" : "acceptances-read",
     "acceptances",
     { count: items.length },
   );
-  if (req.query.format === "pdf")
+  if (pdf)
     return legalPdf(
       res,
       { title: "Müqavilə qəbul tarixçəsi", status: "export" },
       { records: items },
     );
-  if (req.query.format === "csv") {
-    const fields = [
-      "id",
-      "actor_type",
-      "actor_id",
-      "title",
-      "version",
-      "content_hash",
-      "accepted_at",
-      "context",
-      "kind",
-      "page",
-      "operation_id",
-    ];
-    const csv = (v) =>
-      '"' +
-      String(v ?? "")
-        .replace(/^[=+@-]/, "'$&")
-        .replaceAll('"', '""') +
-      '"';
-    res
-      .type("text/csv")
-      .set(
-        "Content-Disposition",
-        'attachment; filename="legal-acceptances.csv"',
-      )
-      .send(
-        "\ufeff" +
-          [
-            fields.join(","),
-            ...items.map((i) =>
-              fields
-                .map((k) =>
-                  csv(i[k] instanceof Date ? i[k].toISOString() : i[k]),
-                )
-                .join(","),
-            ),
-          ].join("\r\n"),
-      );
-    return;
-  }
-  res.json({ items, limit: 5000 });
+  res.json({ items, limit, page, total: items[0]?.full_count || 0 });
 });
 r.get("/audit", perm("read", "legal-audit"), async (req, res) =>
   res.json({

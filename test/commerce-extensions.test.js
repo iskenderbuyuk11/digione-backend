@@ -540,3 +540,35 @@ test("Security login and test sendMessage requests both conceal IP and location"
     );
   }
 });
+
+test("admin offer pricing is rechecked in checkout and gift reports never contain codes", async () => {
+  const express = (await import("express")).default;
+  const {extensionsAdmin}=await import("../src/extensions-admin.js");
+  const app=express();
+  app.use(express.json(),(req,res,next)=>{
+    req.admin={...admin,role_id:"super_admin"};
+    next();
+  },extensionsAdmin);
+  app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.message}));
+  const client=supertest(app), store=supertest(createApp());
+  const rule={id:randomUUID(),mainId:product,productId:cheap,enabled:true,kind:"percent",value:20,startsAt:null,endsAt:null};
+  const settings={enabled:true,automatic:false,minPrice:2,maxPrice:3,productIds:[],offers:[rule]};
+  await client.patch("/upsell").send({...settings,offers:[{...rule,value:90}]}).expect(422);
+  await client.patch("/upsell").send(settings).expect(200);
+  const suggested=await store.get("/api/upsell?items="+product).expect(200);
+  assert.equal(suggested.body.rows[0].price,2);
+  const cart=await store.get("/api/upsell?items="+product+","+cheap).expect(200);
+  assert.deepEqual(cart.body.applied,[{id:cheap,cents:200}]);
+  const bought=await order(a,{items:[{id:product,quantity:1},{id:cheap,quantity:1}]});
+  assert.equal(bought.subtotal_cents,1200);
+  await pay(bought);
+  const report=await client.get("/upsell").expect(200);
+  assert.equal(report.body.stats[0].id,rule.id);
+  assert.equal(Number(report.body.stats[0].cents),200);
+  const standalone=await order(b,{items:[{id:cheap,quantity:1}]});
+  assert.equal(standalone.subtotal_cents,250);
+  const gifts=await client.get("/gifts?direction=received&mode=account").expect(200);
+  assert.ok(gifts.body.rows.length);
+  assert.ok(gifts.body.rows.every(g=>g.claimed_at && g.items.length));
+  assert.doesNotMatch(gifts.text,/token_|ciphertext|QA-CODE/);
+});

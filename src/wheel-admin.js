@@ -6,11 +6,13 @@ import { getWheelSettings, validateWheel } from "./wheel-settings.js";
 import { changed } from "./events.js";
 import { wheelRuntime } from "./wheel-settings.js";
 import { selectWheelPrize } from "./lucky-wheel.js";
-import { toCsv } from "./csv.js";
+import { exportQuery, sendTable } from "./table-export.js";
 export const wheelAdmin = Router();
 wheelAdmin.get("/history", requirePermission("wheel"), async (req, res) => {
   const page = Number(req.query.page || 1),
-    limit = req.query.format === "csv" ? 10000 : 20;
+    limit = 20;
+  const request = req.query.format ? exportQuery(req.query) : null;
+  const query = request ? request.filters : req.query;
   if (!Number.isInteger(page) || page < 1 || page > 100000)
     fail(422, "Səhifə düzgün deyil.");
   const values = [],
@@ -19,39 +21,64 @@ wheelAdmin.get("/history", requirePermission("wheel"), async (req, res) => {
     values.push(v);
     where.push(sql.replace("?", `$${values.length}`));
   };
-  if (req.query.q) {
-    if (String(req.query.q).length > 120) fail(422, "Axtarış çox uzundur.");
+  if (query.q) {
+    if (String(query.q).length > 120) fail(422, "Axtarış çox uzundur.");
     add(
       "(c.name ILIKE ? OR c.email ILIKE $" +
         (values.length + 1) +
         " OR c.id::text ILIKE $" +
         (values.length + 1) +
         ")",
-      "%" + String(req.query.q) + "%",
+      "%" + String(query.q) + "%",
     );
   }
-  if (req.query.prize)
-    add("s.prize_key=?", String(req.query.prize).slice(0, 40));
+  if (query.prize) add("s.prize_key=?", String(query.prize).slice(0, 40));
   for (const [key, op] of [
     ["from", ">="],
     ["to", "<"],
   ])
-    if (req.query[key]) {
+    if (query[key]) {
       if (
-        typeof req.query[key] !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(req.query[key]) ||
-        !Number.isFinite(Date.parse(req.query[key])) ||
-        new Date(req.query[key] + "T00:00:00Z").toISOString().slice(0, 10) !==
-          req.query[key]
+        typeof query[key] !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(query[key]) ||
+        !Number.isFinite(Date.parse(query[key])) ||
+        new Date(query[key] + "T00:00:00Z").toISOString().slice(0, 10) !==
+          query[key]
       )
         fail(422, "Tarix düzgün deyil.");
       add(
         `s.created_at ${op} (?::date${key === "to" ? "+interval '1 day'" : ""}) AT TIME ZONE 'Asia/Baku'`,
-        req.query[key],
+        query[key],
       );
     }
   const clause = where.length ? " WHERE " + where.join(" AND ") : "",
     base = " FROM lucky_spins s JOIN customers c ON c.id=s.customer_id";
+  if (request)
+    return sendTable(
+      res,
+      request,
+      {
+        file: "wheel-history",
+        id: "s.id",
+        order: "s.created_at DESC,s.id",
+        values,
+        sql:
+          "SELECT s.id,s.customer_id,s.prize->>'name' prize,s.claim_status,s.created_at,s.campaign_version,c.name" +
+          base +
+          (clause || " WHERE TRUE"),
+        columns: [
+          ["name", "İstifadəçi", "text", 30],
+          ["customer_id", "İstifadəçi ID-si", "text", 42],
+          ["created_at", "İştirak tarixi", "date"],
+          ["prize", "Mükafat", "text", 34],
+          ["claim_status", "Status", "status", 25],
+          ["campaign_version", "Kampaniya versiyası"],
+          ["id", "Əməliyyat ID-si", "text", 42],
+        ],
+      },
+      (client, details) =>
+        audit(client, req.admin, "exported", "wheel", "history", details),
+    );
   const count = (
     await pool.query("SELECT count(*)::int AS total" + base + clause, values)
   ).rows[0].total;
@@ -64,42 +91,9 @@ wheelAdmin.get("/history", requirePermission("wheel"), async (req, res) => {
         (values.length + 1) +
         " OFFSET $" +
         (values.length + 2),
-      [...values, limit, req.query.format === "csv" ? 0 : (page - 1) * limit],
+      [...values, limit, (page - 1) * limit],
     )
   ).rows;
-  if (req.query.format === "csv") {
-    await audit(pool, req.admin, "exported", "wheel", "history", {
-      count: items.length,
-    });
-    return res
-      .type("text/csv")
-      .attachment("wheel-history.csv")
-      .send(
-        toCsv(
-          items.map((r) => ({ ...r, prize: r.prize.name })),
-          [
-            "name",
-            "customer_id",
-            "created_at",
-            "prize",
-            "claim_status",
-            "campaign_version",
-            "id",
-          ].map((key) => ({
-            key,
-            label: {
-              name: "İstifadəçi",
-              customer_id: "İstifadəçi ID-si",
-              created_at: "İştirak tarixi",
-              prize: "Mükafat",
-              claim_status: "Status",
-              campaign_version: "Kampaniya versiyası",
-              id: "Əməliyyat ID-si",
-            }[key],
-          })),
-        ),
-      );
-  }
   res.json({ items, total: count, page, pageSize: limit });
 });
 wheelAdmin.post(

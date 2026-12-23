@@ -8,7 +8,9 @@ import {
   syncCatalogUrls,
 } from "./catalog-urls.js";
 import { operationStatus } from "./operations.js";
-import { toCsv } from "./csv.js";
+import { adminExports } from "./admin-exports.js";
+import { catalogWorkspace } from "./catalog-workspace.js";
+import { orderWorkspace } from "./order-workspace.js";
 import { legalAdmin } from "./legal-admin.js";
 import { wheelAdmin } from "./wheel-admin.js";
 import { rewardAdmin } from "./reward-admin.js";
@@ -60,6 +62,9 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
+admin.use("/export", adminExports);
+admin.use("/orders", orderWorkspace);
+admin.use("/catalog-workspace", catalogWorkspace);
 admin.use("/mail", mailAdmin);
 admin.use("/extensions", extensionsAdmin);
 admin.use("/product-subscriptions", subscriptionAdmin);
@@ -141,7 +146,7 @@ admin.get("/product-options", async (req, res) => {
   });
 });
 admin.get("/search", async (req, res) => {
-  const q = text(req.query.q).trim();
+  const q = text(req.query.q).trim().replace(/^#(?=\d)/, "");
   if (q.length < 2) return res.json({ items: [] });
   const collections = modules
     .filter((m) => m.fields.length && can(req.admin, m.id))
@@ -160,7 +165,7 @@ admin.get("/search", async (req, res) => {
   const items = rows;
   if (can(req.admin, "orders")) {
     const orders = await pool.query(
-      "SELECT o.id,o.number,c.name FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE ('DGN-'||o.number::text) ILIKE $1 OR o.id::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY o.created_at DESC LIMIT 6",
+      "SELECT o.id,o.number,c.name FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE ('DGN-'||o.number::text) ILIKE $1 OR o.id::text ILIKE $1 OR c.public_id::text ILIKE $1 OR c.id::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY o.created_at DESC LIMIT 6",
       ["%" + q + "%"],
     );
     items.push(
@@ -182,6 +187,7 @@ admin.get("/search", async (req, res) => {
         collection: "customers",
         id: c.id,
         title: c.name,
+        email: c.email,
         description: c.email + " · #" + c.public_id,
       })),
     );
@@ -199,44 +205,6 @@ admin.get("/insights", async (req, res) => {
 admin.get("/operations", requirePermission("dashboard"), async (req, res) =>
   res.json(await operationStatus(pool)),
 );
-admin.get("/export/:collection", async (req, res) => {
-  const collection = req.params.collection,
-    module = moduleMap.get(collection);
-  if (!module?.fields.length || module.singleton)
-    fail(404, "Bu bölmə üçün ixrac yoxdur.");
-  if (!can(req.admin, collection, "read"))
-    fail(403, "İxrac səlahiyyəti yoxdur.");
-  const rows = (
-    await pool.query(
-      `SELECT id,data,created_at,updated_at FROM entities WHERE collection=$1 AND deleted_at IS NULL${entityScope(collection)} AND ($2='%%' OR data::text ILIKE $2) ORDER BY position,created_at,id LIMIT 10000`,
-      [entityCollection(collection), `%${text(req.query.q)}%`],
-    )
-  ).rows;
-  const columns = [
-    { key: "id", label: "ID" },
-    ...module.fields.map((f) => ({ key: f.key, label: f.label })),
-    { key: "created_at", label: "Yaradılma tarixi" },
-    { key: "updated_at", label: "Yenilənmə tarixi" },
-  ];
-  await audit(pool, req.admin, "exported", collection, "", {
-    count: rows.length,
-    limit: 10000,
-  });
-  res
-    .set("Content-Disposition", `attachment; filename="${collection}.csv"`)
-    .type("text/csv")
-    .send(
-      toCsv(
-        rows.map((r) => ({
-          ...r.data,
-          id: r.id,
-          created_at: r.created_at.toISOString(),
-          updated_at: r.updated_at.toISOString(),
-        })),
-        columns,
-      ),
-    );
-});
 admin.get("/analytics", requirePermission("analytics"), async (req, res) =>
   res.json(await statistics(req)),
 );
@@ -391,24 +359,6 @@ async function statistics(req) {
     hasOrders: current.orders > 0,
   };
 }
-admin.get("/orders", requirePermission("orders"), async (req, res) => {
-  const { page, limit } = paging(req);
-  const q = `%${text(req.query.q)}%`;
-  const status = text(req.query.status);
-  const rows = await pool.query(
-    "SELECT o.*,c.name AS customer_name,c.email AS customer_email,count(*) OVER() AS full_count FROM orders o JOIN customers c ON c.id=o.customer_id WHERE (o.number::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1) AND ($2='' OR o.status=$2) ORDER BY o.created_at DESC LIMIT $3 OFFSET $4",
-    [q, status, limit, (page - 1) * limit],
-  );
-  res.json({
-    items: rows.rows,
-    total: Number(rows.rows[0]?.full_count || 0),
-    page,
-    limit,
-  });
-});
-admin.get("/orders/:id", requirePermission("orders"), async (req, res) =>
-  res.json(await orderDetails(req.params.id)),
-);
 admin.patch(
   "/orders/:id",
   requirePermission("orders", "update"),
@@ -620,7 +570,7 @@ admin.post(
 admin.get("/inventory", requirePermission("inventory"), async (req, res) => {
   const { page, limit } = paging(req);
   const result = await pool.query(
-    "SELECT c.id,c.product_id,e.data->>'name' AS name,c.state,c.order_id,c.created_at,c.delivered_at,right(c.fingerprint,8) AS fingerprint,count(*) OVER() AS full_count FROM inventory_codes c LEFT JOIN entities e ON e.collection='products' AND e.id=c.product_id WHERE ($1='' OR c.product_id=$1) AND ($2='' OR c.state=$2) AND (e.data->>'name' ILIKE $5 OR c.product_id ILIKE $5 OR right(c.fingerprint,8) ILIKE $5 OR c.id::text ILIKE $5) ORDER BY c.created_at DESC LIMIT $3 OFFSET $4",
+    "SELECT c.id,c.product_id,c.variant_sku,e.data->>'name' AS name,c.state,c.order_id,c.created_at,c.delivered_at,right(c.fingerprint,8) AS fingerprint,count(*) OVER() AS full_count FROM inventory_codes c LEFT JOIN entities e ON e.collection='products' AND e.id=c.product_id WHERE ($1='' OR c.product_id=$1) AND ($2='' OR c.state=$2) AND (e.data->>'name' ILIKE $5 OR c.product_id ILIKE $5 OR right(c.fingerprint,8) ILIKE $5 OR c.id::text ILIKE $5) ORDER BY c.created_at DESC LIMIT $3 OFFSET $4",
     [
       text(req.query.productId),
       text(req.query.status),

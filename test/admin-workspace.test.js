@@ -432,3 +432,95 @@ test("Wheel editor probability reports match the existing server validation", ()
   assert.match(prizeProbability(fractional.prizes).warning, /ehtiyat/);
   assert.throws(() => validateWheel(fractional), /mövcud sayı/);
 });
+
+test("Catalogue filters match live SKU stock, direct category counts and access rules", async () => {
+  await pool.query(`
+    INSERT INTO entities(collection,id,data) VALUES
+      ('categories','cw-root','{"name":"CW root"}'),
+      ('categories','cw-child','{"name":"CW child","parentId":"cw-root"}'),
+      ('products','cw-variant','{"name":"CW variant","categoryId":"cw-child","price":10,"oldPrice":10,"stock":98,"variants":[{"sku":"cw_%sku","name":"A","price":8,"stock":2},{"sku":"off","name":"B","price":6,"active":false,"stock":100}]}'),
+      ('products','cw-auto','{"name":"CW automatic","categoryId":"cw-child","price":12,"oldPrice":12,"stock":55,"delivery":"automatic"}');
+    INSERT INTO inventory_codes(product_id,ciphertext,fingerprint,variant_sku)
+      VALUES ('cw-auto','unused','cw-one',''),('cw-auto','unused','cw-two','retired');`);
+  const path = "admin/catalog-workspace/";
+  await editor.get(path + "products").expect(403);
+  await editor.send("post", path + "products/apply", {}).expect(403);
+  const list = async (section, query) =>
+    (
+      await owner
+        .get(path + section)
+        .query(query)
+        .expect(200)
+    ).body;
+  const root = await list("categories", { q: "cw-root" });
+  assert.equal(root.items[0].children, 1);
+  const children = await list("subcategories", { categoryId: "cw-root" });
+  assert.equal(children.total, 1);
+  assert.equal(children.items[0].products, 2);
+  const query = {
+    categoryId: "cw-child",
+    stock: "low",
+    status: "true",
+    minPrice: "10",
+    maxPrice: "12",
+  };
+  const first = await list("products", {
+    ...query,
+    limit: 1,
+    sort: "priceDesc",
+  });
+  assert.equal(first.total, 2);
+  assert.equal(first.items[0].stock, 1);
+  const variant = await list("products", { ...query, q: "_%sku" });
+  assert.equal(variant.total, 1);
+  assert.equal(variant.items[0].stock, 2);
+  assert.equal((await list("products", { ...query, stock: "ready" })).total, 0);
+  await owner.get(path + "products?sort=bad").expect(422);
+  await owner
+    .send("post", "admin/categories/bulk", {
+      ids: ["cw-root"],
+      action: "delete",
+    })
+    .expect(409);
+});
+
+test("Catalogue price previews do not write and bulk changes reject stale and unsafe updates atomically", async () => {
+  await pool.query(`
+    INSERT INTO entities(collection,id,data) VALUES
+      ('categories','cw-prices','{"name":"Prices"}'),
+      ('products','cw-a','{"name":"Price A","categoryId":"cw-prices","price":10,"oldPrice":10,"stock":2,"variants":[{"sku":"a","name":"A","price":8,"stock":2}]}'),
+      ('products','cw-b','{"name":"Price B","categoryId":"cw-prices","price":20,"oldPrice":20,"costPrice":19,"delivery":"automatic"}');`);
+  const path = "admin/catalog-workspace/products/";
+  const items = ["cw-a", "cw-b"].map((id) => ({ id, version: 1 }));
+  const change = { type: "price", mode: "percent", value: 10 };
+  const send = (action, patch, selected = items) =>
+    owner.send("post", path + action, { items: selected, change: patch });
+  const current = async () =>
+    (await owner.get("admin/products/cw-a").expect(200)).body;
+  const result = await send("preview", change).expect(200);
+  assert.deepEqual(
+    result.body.preview.map((row) => row.to),
+    [11, 8.8, 22],
+  );
+  await send("apply", { type: "stock", value: 9 }).expect(422);
+  await send("apply", { type: "discount", mode: "amount", value: 2 }).expect(
+    422,
+  );
+  assert.equal((await current()).version, 1);
+  await send("apply", change).expect(200);
+  await send("apply", change).expect(409);
+  const row = await current();
+  assert.equal(row.data.price, 11);
+  assert.equal(row.data.variants[0].price, 8.8);
+  await send("apply", { type: "discount", mode: "amount", value: 1 }, [
+    { id: row.id, version: row.version },
+  ]).expect(200);
+  const discounted = await current();
+  assert.equal(discounted.data.price, 10);
+  assert.equal(discounted.data.oldPrice, 11);
+  assert.equal(discounted.data.variants[0].price, 7.8);
+  await send("apply", { type: "stock", value: 5 }, [
+    { id: row.id, version: discounted.version },
+  ]).expect(200);
+  assert.equal((await current()).data.variants[0].stock, 5);
+});

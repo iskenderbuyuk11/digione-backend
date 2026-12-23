@@ -41,6 +41,7 @@ import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
 import { loyaltyFor } from "./loyalty.js";
 import { extensionPolicy } from "./commerce-extensions.js";
+import {activeOffers,offerPrice} from "./upsell.js";
 import { googleReady } from "./google-auth.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -541,19 +542,37 @@ store.get("/upsell", async (req,res) => {
   if (!ids.size) return res.json({rows:[]});
   const data=await publicData(), products=data.products;
   const categories=new Set(products.filter(p=>ids.has(p.id)).flatMap(p=>p.categoryPath||[p.categoryId]));
-  const preferred=new Set(policy.productIds||[]), candidates=[];
+  const preferred=new Set(policy.productIds||[]), candidates=[], applied=[];
+  const offers=activeOffers(policy,new Set(products.filter(p=>ids.has(p.id)).map(p=>p.id)));
+  const targeted=new Set((policy.offers||[]).map(r=>r.productId));
+  const costs=new Map();
+  if(offers.size){
+    const {rows}=await pool.query("SELECT id,data FROM entities WHERE collection='products' AND deleted_at IS NULL AND id=ANY($1::text[])",[[...offers.keys()]]);
+    for(const {id,data} of rows) costs.set(id,data);
+  }
+  const priority=new Map([...offers.keys()].map((id,i)=>[id,i]));
   for(const p of products){
-    if(ids.has(p.id)||p.isSample||p.requiresPlayerId||!p.inStock||preferred.size&&!preferred.has(p.id))continue;
+    const rule=offers.get(p.id);
+    if(p.isSample||!p.inStock||(!ids.has(p.id)&&p.requiresPlayerId))continue;
+    if(!rule&&(ids.has(p.id)||targeted.has(p.id)||policy.automatic===false||preferred.size&&!preferred.has(p.id)))continue;
     if(req.query.gift==="1"&&(p.delivery!=="automatic"||p.isSubscription==="yes"))continue;
     const variants=p.variants?.length?p.variants:[{sku:"",price:p.price,oldPrice:p.oldPrice,image:p.image,inStock:p.inStock,name:""}];
     for(const v of variants){
-      if(!v.inStock||v.price<Number(policy.minPrice)||v.price>Number(policy.maxPrice))continue;
-      candidates.push({id:p.id+(v.sku?"::"+encodeURIComponent(v.sku):""),productId:p.id,name:p.name+(v.name?" · "+v.name:""),price:v.price,oldPrice:v.oldPrice,image:v.image||p.image,url:p.url,inStock:true,related:(p.categoryPath||[p.categoryId]).some(c=>categories.has(c))});
+      if(!v.inStock||(!rule&&(v.price<Number(policy.minPrice)||v.price>Number(policy.maxPrice))))continue;
+      const id=p.id+(v.sku?"::"+encodeURIComponent(v.sku):"");
+      const cents=offerPrice(rule,Math.round(v.price*100));
+      const raw=costs.get(p.id);
+      if(rule && (!raw || cents<Math.round(Number(raw.variants?.find(x=>x.sku===v.sku)?.costPrice??raw.costPrice??0)*100)))continue;
+      if(ids.has(p.id)){
+        if(cents<Math.round(v.price*100))applied.push({id,cents});
+        continue;
+      }
+      candidates.push({id,productId:p.id,name:p.name+(v.name?" · "+v.name:""),price:cents/100,oldPrice:Math.max(v.oldPrice||0,v.price),image:v.image||p.image,url:p.url,inStock:true,related:(p.categoryPath||[p.categoryId]).some(c=>categories.has(c))});
     }
   }
-  candidates.sort((a,b)=>Number(b.related)-Number(a.related)||Math.abs(a.price-2.5)-Math.abs(b.price-2.5)||a.name.localeCompare(b.name));
+  candidates.sort((a,b)=>(priority.get(a.productId)??Infinity)-(priority.get(b.productId)??Infinity)||Number(b.related)-Number(a.related)||Math.abs(a.price-2.5)-Math.abs(b.price-2.5)||a.name.localeCompare(b.name));
   const seen=new Set(),rows=[];for(const p of candidates){if(seen.has(p.productId))continue;seen.add(p.productId);rows.push(p);if(rows.length===3)break;}
-  res.set("Cache-Control","no-store").json({rows});
+  res.set("Cache-Control","no-store").json({rows,applied});
 });
 const avatarUpload = multer({
   storage: multer.memoryStorage(),

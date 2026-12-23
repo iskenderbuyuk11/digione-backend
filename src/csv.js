@@ -4,7 +4,12 @@ export function csvCell(value) {
     typeof value === "object" && value !== null
       ? JSON.stringify(value)
       : String(value ?? "");
-  if (typeof value !== "number" && /^[\s]*[=+\-@]/.test(text))
+  if (
+    typeof value !== "number" &&
+    (/^[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠]/u.test(text) ||
+      /^[\t\n\r]/.test(text) ||
+      /^(?:0\d+|\d{16,})$/.test(text))
+  )
     text = "'" + text;
   return '"' + text.replaceAll('"', '""') + '"';
 }
