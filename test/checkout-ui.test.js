@@ -42,6 +42,17 @@ test("only server paid status yields real success and confetti; every other stat
   assert.match(ui.statusMarkup("error","<img>"),/&lt;img&gt;/);
 });
 
+test("Epoint uses the checkout receipt and distinguishes delayed and failed payments",()=>{
+  const epoint = {...order,payment_method:"epoint"};
+  const pending = ui.orderMarkup({...epoint,status:"pending",payment_status:"unpaid"});
+  const failed = ui.orderMarkup({...epoint,status:"failed",payment_status:"failed"},{celebrate:true});
+  assert.match(ui.orderMarkup(epoint), /Ödəniş uğurla tamamlandı!/);
+  assert.match(pending,/Ödəniş hələ təsdiqlənməyib/);
+  assert.match(failed,/Ödəniş təsdiqlənmədi/);
+  assert.match(failed,/Epoint · Bank kartı/);
+  assert.doesNotMatch(pending+failed+ui.statusMarkup("unknown"),/Ödəniş uğurla tamamlandı!|ct-result-confetti|TEST-ONLY/);
+});
+
 test("manual payment instructions and sandbox receipts preserve their distinct meanings",()=>{
   const unpaid=ui.orderMarkup({...order,payment_status:"unpaid",status:"pending",payment_method:"manual"},{instructions:"QA bank instruction"});
   assert.match(unpaid,/QA bank instruction/);

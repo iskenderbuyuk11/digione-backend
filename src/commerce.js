@@ -16,6 +16,7 @@ import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js"
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
+import { epointAvailable } from "./epoint.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -392,6 +393,7 @@ export async function quoteOrder(
         : settings.maintenance ? [] : [
             ...(settings.manualPayments && String(settings.paymentInstructions || "").trim() ? [{ id: "manual", name: "Bank köçürməsi" }] : []),
             { id: "wallet", name: "DIGIONE balansı ilə ödə", balanceCents: walletBalanceCents, available: walletBalanceCents >= q.total, shortfallCents: Math.max(0, q.total-walletBalanceCents) },
+            ...(epointAvailable() && q.total > 0 ? [{ id: "epoint", name: "Epoint ilə kartla ödə" }] : []),
           ],
       pendingPaymentMethods: [
         {
@@ -418,11 +420,13 @@ export async function createOrder(customer, input) {
   if (input.paymentMethod === "sandbox")
     fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
   const useWallet = input.paymentMethod === "wallet";
-  if (input.paymentMethod && !["manual", "wallet"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
-  if (useWallet && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0))
+  const useEpoint = input.paymentMethod === "epoint";
+  if (input.paymentMethod && !["manual", "wallet", "epoint"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
+  if (useEpoint && !epointAvailable()) fail(503, "Epoint ödənişi hazırda əlçatan deyil.");
+  if ((useWallet || useEpoint) && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0))
     fail(409, "Ödəniş məbləği təsdiqlənməyib. Səhifəni yeniləyin və yenidən cəhd edin.");
   if (
-    !useWallet &&
+    !useWallet && !useEpoint &&
     (!settings.manualPayments ||
       !String(settings.paymentInstructions || "").trim()) &&
     !(process.env.NODE_ENV === "test" && process.env.PAYMENT_WEBHOOK_SECRET)
@@ -449,7 +453,7 @@ export async function createOrder(customer, input) {
           .trim()
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
-        ...(useWallet ? {paymentMethod:"wallet",expectedTotalCents:input.expectedTotalCents} : {}),
+        ...(useWallet || useEpoint ? {paymentMethod:input.paymentMethod,expectedTotalCents:input.expectedTotalCents} : {}),
         ...gameAccountFingerprint(input),
         ...checkoutExtensionFingerprint(input),
       }),
@@ -477,6 +481,7 @@ export async function createOrder(customer, input) {
       if (
         previous.renewal_subscription_id ||
         (previous.payment_method === "wallet") !== useWallet ||
+        (previous.payment_method === "epoint") !== useEpoint ||
         (previous.request_hash && previous.request_hash !== requestHash)
       )
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
@@ -484,7 +489,7 @@ export async function createOrder(customer, input) {
     }
     const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
-    if(useWallet && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
+    if((useWallet || useEpoint) && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
     const order = (
       await client.query(
         "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
@@ -496,7 +501,7 @@ export async function createOrder(customer, input) {
           total,
           couponId,
           input.idempotencyKey,
-          useWallet ? "wallet" : settings.manualPayments ? "manual" : "webhook",
+          useWallet || useEpoint ? input.paymentMethod : settings.manualPayments ? "manual" : "webhook",
           bonusCap,
           requestHash,
           loyaltyDiscount,
@@ -858,6 +863,7 @@ export async function confirmPayment(
   if (amount !== order.total_cents || currency !== order.currency)
     fail(422, "Ödəniş məbləği və ya valyutası sifarişlə uyğun deyil.");
   if ((provider === "wallet") !== (order.payment_method === "wallet")) fail(409,"Ödəniş provayderi sifarişin ödəniş üsuluna uyğun deyil.");
+  if ((provider === "epoint") !== (order.payment_method === "epoint")) fail(409,"Ödəniş provayderi sifarişin ödəniş üsuluna uyğun deyil.");
   if (provider === "wallet") {
     const debit = (await client.query("SELECT 1 FROM customer_wallet_ledger WHERE order_id=$1 AND customer_id=$2 AND operation_type='order_payment' AND amount_cents=$3",[order.id,order.customer_id,-order.total_cents])).rowCount;
     if (!debit || reference !== `wallet:${order.id}`) fail(409,"Təsdiqlənmiş balans çıxarışı yoxdur.");

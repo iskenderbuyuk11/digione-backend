@@ -43,6 +43,7 @@ import { loyaltyFor } from "./loyalty.js";
 import { extensionPolicy } from "./commerce-extensions.js";
 import {activeOffers,offerPrice} from "./upsell.js";
 import { googleReady } from "./google-auth.js";
+import { startEpoint } from "./epoint-orders.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
 import { catalogPaths, legacyCategorySlug } from './catalog-urls.js';
@@ -967,6 +968,11 @@ store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
 });
 store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
   let order = await createOrder(req.customer, req.body);
+  if (order.payment_method === "epoint") {
+    const result = await startEpoint(order.id);
+    changed();
+    return res.status(201).json(result);
+  }
   if(order.payment_method === "wallet" && order.payment_status === "paid") {
     try {
       await transaction(client => fulfill(client,order.id));

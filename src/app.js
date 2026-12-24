@@ -23,6 +23,7 @@ import {
 import { auth } from "./auth.js";
 import { admin } from "./admin.js";
 import { store, publicData, resolveCatalogRoute } from "./storefront.js";
+import { epointCallback } from "./epoint-orders.js";
 import { integrations } from "./integrations.js";
 import { customerDashboard } from "./customer.js";
 import { luckyWheel } from "./lucky-wheel.js";
@@ -199,6 +200,10 @@ export function createApp() {
   );
   // Public opt-out uses a per-message signature and never relies on cookies.
   app.route("/api/mail/unsubscribe/:id/:token").get(unsubscribe).post(unsubscribe);
+  // Signed server callbacks must also work during storefront maintenance.
+  app.post("/api/payments/epoint/result",
+    express.urlencoded({ extended: false, limit: "96kb", parameterLimit: 10 }),
+    epointCallback);
   app.use("/api", csrf);
   app.use('/api/maintenance',maintenancePublic);
   app.use(maintenanceGuard((req,res)=>sendPage(res,'pages/maintenance.html')));

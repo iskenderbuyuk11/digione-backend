@@ -58,6 +58,11 @@ export async function runJobs() {
         ).rows[0];
         if (!order) return;
         await releaseOrder(client, order);
+        if (order.payment_method === "epoint") {
+          await client.query("UPDATE epoint_checkouts SET redirect_url=NULL WHERE order_id=$1", [id]);
+          if (order.coupon_id)
+            await client.query("DELETE FROM coupon_redemptions WHERE order_id=$1", [id]);
+        }
         await client.query(
           "UPDATE orders SET status='cancelled',note='Ödəniş üçün 30 dəqiqəlik müddət bitdi',updated_at=now() WHERE id=$1",
           [id],
