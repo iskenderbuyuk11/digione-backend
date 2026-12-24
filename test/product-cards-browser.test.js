@@ -63,9 +63,9 @@ test(
             id: "valorant",
             name: "Valorant Points",
             region: "Türkiyə",
-            variants: [{ sku: "TR", price: 20 }],
-            price: 20,
-            oldPrice: 25,
+            variants: [{ sku: "TR", price: 158.99 }],
+            price: 158.99,
+            oldPrice: 199.99,
           },
           {
             id: "roblox",
@@ -122,9 +122,30 @@ test(
               ".dg-product-card__actions button",
             );
             const rect = img.getBoundingClientRect();
+            const box = (selector) =>
+              el.querySelector(selector).getBoundingClientRect();
+            const stock = box(".dg-product-card__stock");
+            const discount = box(".dg-product-card__discount");
+            const price = box(".dg-product-card__prices strong");
+            const cart = a.getBoundingClientRect();
             return (
               Math.abs(rect.width / rect.height - 1.6) < 0.02 &&
               getComputedStyle(img).objectFit === "contain" &&
+              stock.top - rect.top <= 13 &&
+              stock.left - rect.left <= 13 &&
+              stock.right < box(".dg-product-card__tools").left &&
+              discount.left > box("h3").right &&
+              Math.abs(discount.top - box("h3").top) < 1 &&
+              price.right < cart.left &&
+              price.bottom > cart.top &&
+              price.top < cart.bottom &&
+              [a, b].every(
+                (button) =>
+                  !button.textContent.trim() &&
+                  button.title &&
+                  button.getAttribute("aria-label") &&
+                  button.querySelector("svg").getBoundingClientRect().width > 0,
+              ) &&
               a.offsetTop === b.offsetTop &&
               a.scrollWidth <= a.clientWidth + 1 &&
               b.scrollWidth <= b.clientWidth + 1 &&
@@ -133,7 +154,7 @@ test(
           });
           assert.ok(fits, "Card layout at " + width);
         }
-        if (shots && [390, 1280].includes(width))
+        if (shots && [320, 390, 1280].includes(width))
           await grid.screenshot({
             path: path.join(shots, "cards-" + width + ".png"),
           });

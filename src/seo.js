@@ -329,6 +329,8 @@ export function renderSeo(
         const inStock = p.inStock !== false;
         const price = Number(p.price).toFixed(2).replace(".", ",");
         const oldPrice = Number(p.oldPrice);
+        const discount = oldPrice > Number(p.price)
+          ? Math.round((oldPrice - Number(p.price)) * 100 / oldPrice) : 0;
         return `<article class="dg-product-card">
           <div class="dg-product-card__media">
             <a class="dg-product-card__art" href="${href}" aria-label="${name}">
@@ -336,16 +338,19 @@ export function renderSeo(
                 ? `<img src="${escapeHtml(artwork)}" alt="${name}" width="800" height="500" loading="lazy" decoding="async">`
                 : '<svg class="dg-icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#package-check"></use></svg>'}
             </a>
+            <span class="dg-product-card__stock" data-available="${inStock}">${inStock ? "Stokda var" : "Stokda yoxdur"}</span>
           </div>
           <div class="dg-product-card__body">
-            <h3><a href="${href}">${name}</a></h3>
-            <span class="dg-product-card__stock" data-available="${inStock}">${inStock ? "Stokda var" : "Stokda yoxdur"}</span>
-            <div class="dg-product-card__prices">
-              <strong>${price} ₼</strong>
-              ${oldPrice > Number(p.price) ? `<s>${oldPrice.toFixed(2).replace(".", ",")} ₼</s>` : ""}
+            <div class="dg-product-card__heading">
+              <h3><a href="${href}">${name}</a></h3>
+              ${discount ? `<span class="dg-product-card__discount">−${discount}%</span>` : ""}
             </div>
-            <div class="dg-product-card__actions">
-              <a class="dg-product-card__detail" href="${href}">Məhsula bax</a>
+            <div class="dg-product-card__footer">
+              <div class="dg-product-card__prices${Math.max(oldPrice || 0, Number(p.price)) >= 1000 ? " is-long" : ""}">
+                <strong>${price} ₼</strong>
+                ${oldPrice > Number(p.price) ? `<s>${oldPrice.toFixed(2).replace(".", ",")} ₼</s>` : ""}
+              </div>
+              <a class="dg-product-card__detail" href="${href}" aria-label="${name}"><svg class="dg-icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#arrow-right"></use></svg></a>
             </div>
           </div>
         </article>`;
