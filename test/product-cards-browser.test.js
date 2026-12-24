@@ -12,7 +12,7 @@ const chrome = process.env.DIGIONE_CHROME_PATH;
 const shots = process.env.DIGIONE_QA_SCREENSHOTS;
 
 test(
-  "Store cards: uncropped art, inline purchases, favorites and variant navigation",
+  "Store cards: full-bleed art, inline purchases, favorites and variant navigation",
   { skip: !playwright || !chrome, timeout: 60000 },
   async () => {
     const { chromium } = createRequire(import.meta.url)(playwright);
@@ -114,9 +114,7 @@ test(
         await page.setViewportSize({ width, height: 1000 });
         for (const card of await cards.all()) {
           const fits = await card.evaluate(async (el) => {
-            const img = el.querySelector(
-              ".dg-product-card__art img:not(.dg-product-card__backdrop)",
-            );
+            const img = el.querySelector(".dg-product-card__art img");
             await img.decode();
             const [a, b] = el.querySelectorAll(
               ".dg-product-card__actions button",
@@ -130,7 +128,7 @@ test(
             const cart = a.getBoundingClientRect();
             return (
               Math.abs(rect.width / rect.height - 1.6) < 0.02 &&
-              getComputedStyle(img).objectFit === "contain" &&
+              getComputedStyle(img).objectFit === "cover" &&
               stock.top - rect.top <= 13 &&
               stock.left - rect.left <= 13 &&
               stock.right < box(".dg-product-card__tools").left &&
@@ -178,19 +176,26 @@ test(
           ),
         );
       });
-      await first
-        .locator(".dg-product-card__backdrop")
-        .waitFor({ state: "attached" });
-      const art = first.locator(
-        ".dg-product-card__art img:not(.dg-product-card__backdrop)",
-      );
-      assert.ok(
-        await art.evaluate(
-          (img) =>
-            img.naturalWidth === img.naturalHeight &&
-            getComputedStyle(img).objectFit === "contain",
-        ),
-      );
+      const art = first.locator(".dg-product-card__art img");
+      await art.evaluate((img) => img.decode());
+      assert.equal(await art.count(), 1);
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 1000 });
+        assert.ok(
+          await art.evaluate((img) => {
+            const frame = img.closest(".dg-product-card__media");
+            const style = getComputedStyle(img);
+            return (
+              img.naturalWidth === img.naturalHeight &&
+              img.clientWidth === frame.clientWidth &&
+              img.clientHeight === frame.clientHeight &&
+              style.objectFit === "cover" &&
+              style.objectPosition === "50% 50%"
+            );
+          }),
+          "Square artwork covers the whole frame at " + width,
+        );
+      }
       const buy = first.locator('[data-shop-action="buy"]');
       const color = await buy.evaluate(
         (b) => getComputedStyle(b).backgroundColor,
