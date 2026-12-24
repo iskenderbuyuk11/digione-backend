@@ -103,7 +103,7 @@ test(
               oldPrice: 12,
               region: "ABŞ",
               currency: "USD",
-              image: "steam",
+              image: "/assets/brands/digione-logo-original.png",
               bonus: 5,
               inStock: true,
             },
@@ -383,8 +383,20 @@ test(
         await page.locator("[data-pd-total]").textContent(),
         /20,00/,
       );
-      for (const width of [320, 390, 768, 1024, 1440]) {
+      for (const width of [320, 390, 768, 769, 1024, 1139, 1140, 1920, 1440]) {
         await page.setViewportSize({ width, height: 960 });
+        const fits = await page.locator("[data-pd-image]").evaluate(async img => {
+          await img.decode();
+          const box = img.getBoundingClientRect();
+          const frame = img.closest(".pd-visual");
+          const style = getComputedStyle(img);
+          return img.naturalWidth === img.naturalHeight &&
+            Math.abs(box.width - box.height) < 1 &&
+            Math.abs(box.width - frame.clientWidth) < 1 &&
+            Math.abs(box.height - frame.clientHeight) < 1 &&
+            style.padding === "0px" && style.objectFit === "contain";
+        });
+        assert.ok(fits, "Square product image fills the gallery at " + width);
         for (const sel of [
           ".pd-page",
           ".pd-purchase-panel",
