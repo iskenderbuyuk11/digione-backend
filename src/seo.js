@@ -336,10 +336,10 @@ export function renderSeo(
                 ? `<img src="${escapeHtml(artwork)}" alt="${name}" width="800" height="500" loading="lazy" decoding="async">`
                 : '<svg class="dg-icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#package-check"></use></svg>'}
             </a>
-            <span class="dg-product-card__stock" data-available="${inStock}">${inStock ? "Stokda var" : "Stokda yoxdur"}</span>
           </div>
           <div class="dg-product-card__body">
             <h3><a href="${href}">${name}</a></h3>
+            <span class="dg-product-card__stock" data-available="${inStock}">${inStock ? "Stokda var" : "Stokda yoxdur"}</span>
             <div class="dg-product-card__prices">
               <strong>${price} ₼</strong>
               ${oldPrice > Number(p.price) ? `<s>${oldPrice.toFixed(2).replace(".", ",")} ₼</s>` : ""}
