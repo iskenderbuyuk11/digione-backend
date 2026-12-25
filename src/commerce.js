@@ -896,7 +896,8 @@ export async function confirmPayment(
     reference,
     amount,
   });
-  await notification(client, {
+  // debitWallet already records the payment notice, including the new balance.
+  if (provider !== "wallet") await notification(client, {
     customerId: order.customer_id,
     kind: "payment",
     title: "Ödəniş təsdiqləndi",

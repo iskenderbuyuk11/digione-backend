@@ -88,7 +88,8 @@ test("Chromium checkout: native selection, mobile sizes, one POST, refresh, stat
     for(const width of [320,390,768,1440]){await page.setViewportSize({width,height:960});assert.equal(await page.locator(".ct-result-page").evaluate(el=>el.scrollWidth>el.clientWidth),false,`result overflow ${width}`);}
     if(process.env.DIGIONE_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.DIGIONE_QA_SCREENSHOTS,"success-desktop.png")});
     await page.emulateMedia({reducedMotion:"no-preference"});
-    assert.notEqual(await page.locator(".ct-result-confetti i").first().evaluate(el=>getComputedStyle(el).animationName),"none");
+    assert.equal(await page.locator(".ct-result-confetti").count(),0);
+    assert.equal(await page.locator("[data-result-heading]").textContent(),"Sifariş qəbzi");
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.evaluate(()=>document.documentElement.dataset.theme="light");
     assert.equal(await page.locator(".ct-result-page").evaluate(el=>el.scrollWidth>el.clientWidth),false);

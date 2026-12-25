@@ -110,7 +110,7 @@ test("Profile, frame, email and security controls across viewport sizes",options
     assert.deepEqual(errors,[]);
   }));
 test("Account sections support mobile layouts, order detail, filters, renewal, family, gifts and privacy",options,()=>
-  withProfile(["legal-client.js","customer-extensions.js"],async(ctx,origin)=>{
+  withProfile(["legal-client.js","customer-extensions.js","order-tools.js"],async(ctx,origin)=>{
     const now=new Date().toISOString();
     const legal={requirements:{items:[]},preferences:{allowed:true},requests:[],
       items:["İstifadəçi müqaviləsi","Məxfilik siyasəti","Məsafədən satış müqaviləsi"].map((title,i)=>({title,slug:"terms",version_id:"v"+i,version:"1.0",kind:"contract",context:"registration",accepted_at:now}))};
@@ -179,6 +179,11 @@ test("Account sections support mobile layouts, order detail, filters, renewal, f
       if(tab==="orders"||tab==="payments"){
         await page.locator("[data-cd-order]").first().click();
         await page.waitForSelector(".cd-order-history");
+        assert.match(await page.locator(".dx-head h2").innerText(),tab==="payments"?/Ödəniş/:/Sifariş/);
+        assert.ok(await page.locator(".dx-copy").count());
+        assert.equal(await page.locator("dialog.dx").evaluate(el=>el.scrollWidth>el.clientWidth),false);
+        if(process.env.PROFILE_SCREENSHOTS)
+          await page.locator("dialog.dx").screenshot({path:path.join(process.env.PROFILE_SCREENSHOTS,tab+"-details.png")});
         await page.click("[data-cd-close]");
       }
       if(tab==="orders"){
@@ -224,3 +229,61 @@ test("Account sections support mobile layouts, order detail, filters, renewal, f
     }
     assert.deepEqual(errors,[]);
   }));
+
+test("Saved players, purchase selection and profile menu stability",options,()=>withProfile(["category-ui.js","game-accounts.js"],async(ctx,origin)=>{
+  await ctx.grantPermissions(["clipboard-read","clipboard-write"],{origin});
+  await ctx.addInitScript(()=>{
+    const customer={id:"qa",name:"Ayla",email:"qa@test.invalid",created_at:new Date().toISOString()};
+    window.DigioneCategories=[{game:"mobile-legends",url:"/profile?tab=game-accounts#shop",image:"/assets/images/hero/battle-640.webp"}];
+    window.DigioneApi={session:async()=>customer,request:async(endpoint,opts={})=>{
+      if(endpoint==="customer/summary")return {customer,stats:{},notifications:[]};
+      if(!endpoint.startsWith("customer/game-accounts"))return {};
+      const rows=JSON.parse(sessionStorage.getItem("rows")||"[]");
+      if(opts.method==="POST")rows.push({...opts.body,id:crypto.randomUUID()});
+      if(opts.method==="PATCH")Object.assign(rows.find(r=>endpoint.endsWith(r.id)),opts.body);
+      if(opts.method==="DELETE")rows.splice(rows.findIndex(r=>endpoint.endsWith(r.id)),1);
+      sessionStorage.setItem("rows",JSON.stringify(rows));
+      return {rows};
+    }};
+  });
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(origin+"/profile?tab=game-accounts");
+  await page.waitForSelector(".ga-empty");
+  const geometry=()=>page.evaluate(()=>[scrollY,document.documentElement.clientWidth,getComputedStyle(document.documentElement).overflowY,document.querySelector(".cd-hub").getBoundingClientRect().left]);
+  const before=await geometry();
+  await page.click(".dg-header .dg-register");
+  await page.waitForSelector(".dg-pp-backdrop.is-open");
+  assert.deepEqual(await geometry(),before);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await geometry(),before);
+  for(const player of ["12345678","87654321"]){
+    await page.click(player==="12345678"?"[data-start]":"[data-add]");
+    await page.selectOption(".ga-panel [name=game]","mobile-legends");
+    for(const [key,value] of Object.entries({label:"Hesab "+player,playerId:player,serverId:"345",playerName:"Ayla"}))
+      await page.fill(".ga-panel [name="+key+"]",value);
+    await page.click(".ga-panel [type=submit]");
+    await page.waitForSelector(".ga-card:has-text('"+player+"')");
+  }
+  await page.locator("[data-edit]").last().click();
+  await page.fill(".ga-panel [name=label]","Əsas hesabım");
+  await page.click(".ga-panel [type=submit]");
+  await page.waitForSelector(".ga-card:has-text('Əsas hesabım')");
+  for(const width of [1440,390,320]){
+    await page.setViewportSize({width,height:900});
+    assert.equal(await page.locator(".ga-card").last().evaluate(el=>el.scrollWidth>el.clientWidth||el.getBoundingClientRect().right>innerWidth),false);
+    if(process.env.PROFILE_SCREENSHOTS)await page.locator(".ga-card").last().screenshot({path:path.join(process.env.PROFILE_SCREENSHOTS,"game"+width+".png")});
+  }
+  await page.locator(".ga-card [data-copy]").last().click();
+  await page.waitForFunction(()=>document.querySelector("[data-game-feedback]").textContent.includes("kopyalandı"));
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"87654321");
+  await page.locator("[data-buy]").last().click();
+  await page.waitForURL("**#shop");
+  await page.reload();
+  await page.evaluate(()=>window.DigioneGame.mountLookup(document.body.appendChild(document.createElement("div")),{game:"mobile-legends",required:true}));
+  await page.waitForSelector(".pg-saved-picker");
+  assert.deepEqual(await page.evaluate(()=>window.DigioneGame.orderAccount("mobile-legends")),{playerId:"87654321",serverId:"345"});
+  await page.evaluate(()=>{window.DigioneConfirm=async()=>true;});
+  await page.locator(".ga-card [data-delete]").last().click();
+  await page.waitForFunction(()=>document.querySelectorAll(".ga-card").length===1);
+}));

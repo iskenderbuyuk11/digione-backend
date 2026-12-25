@@ -231,6 +231,10 @@ test(
       const paid = first.status === 201 ? first : second,
         order = paid.body.order;
       assert.equal(order.payment_status, "paid");
+      assert.equal((await pool.query(
+        "SELECT id FROM notifications WHERE customer_id=$1 AND kind='payment' AND message LIKE $2",
+        [buyer.id, "%DGN-" + order.number + "%"],
+      )).rowCount, 1);
       assert.equal(order.status, "completed");
       assert.equal(order.payment_method, "wallet");
       assert.equal(

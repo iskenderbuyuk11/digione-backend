@@ -174,7 +174,7 @@ export async function debitWallet(client, order) {
   await notification(client, {
     customerId: order.customer_id,
     kind: "payment",
-    title: "Balansla ödəniş",
+    title: "Ödəniş uğurludur",
     message: `DGN-${order.number}: −${money(order.total_cents)} · Qalıq: ${money(row.balance_after_cents)}`,
   });
   return row;

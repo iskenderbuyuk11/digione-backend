@@ -57,7 +57,7 @@ gameProfiles.use((req, res, next) => {
   next();
 });
 const columns =
-  'id,game,label,player_id AS "playerId",server_id AS "serverId",created_at,updated_at';
+  'id,game,label,player_id AS "playerId",server_id AS "serverId",player_name AS "playerName",created_at,updated_at';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 function profileInput(body) {
   if (
@@ -69,7 +69,10 @@ function profileInput(body) {
   const label = typeof body?.label === "string" ? body.label.trim() : "";
   if (!label || label.length > 60 || /[\u0000-\u001f\u007f]/.test(label))
     fail(422, "Hesab adı 1–60 simvol olmalıdır.");
-  return { ...value, label };
+  const playerName = typeof body.playerName === "string" ? body.playerName.trim() : "";
+  if (playerName.length > 80 || /[\u0000-\u001f\u007f]/.test(playerName))
+    fail(422, "Oyunçu adı maksimum 80 simvol ola bilər.");
+  return { ...value, label, playerName };
 }
 gameProfiles.get("/", async (req, res) => {
   const { rows } = await pool.query(
@@ -92,8 +95,8 @@ gameProfiles.post("/", async (req, res) => {
       fail(422, "Maksimum 30 oyun hesabı saxlamaq olar.");
     return (
       await client.query(
-        `INSERT INTO customer_game_accounts(customer_id,game,label,player_id,server_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING ${columns}`,
-        [req.customer.id, p.game, p.label, p.playerId, p.serverId],
+        `INSERT INTO customer_game_accounts(customer_id,game,label,player_id,server_id,player_name) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING ${columns}`,
+        [req.customer.id, p.game, p.label, p.playerId, p.serverId,p.playerName],
       )
     ).rows[0];
   });
@@ -105,8 +108,10 @@ gameProfiles.patch("/:id", async (req, res) => {
   const p = profileInput(req.body);
   try {
     const { rows } = await pool.query(
-      `UPDATE customer_game_accounts SET game=$3,label=$4,player_id=$5,server_id=$6,updated_at=now() WHERE id=$1 AND customer_id=$2 RETURNING ${columns}`,
-      [req.params.id, req.customer.id, p.game, p.label, p.playerId, p.serverId],
+      `UPDATE customer_game_accounts SET game=$3,label=$4,player_id=$5,server_id=$6,
+       player_name=coalesce($7,CASE WHEN game=$3 AND player_id=$5 AND server_id=$6 THEN player_name ELSE '' END),
+       updated_at=now() WHERE id=$1 AND customer_id=$2 RETURNING ${columns}`,
+      [req.params.id, req.customer.id, p.game, p.label, p.playerId, p.serverId,req.body.playerName === undefined ? null : p.playerName],
     );
     if (!rows[0]) fail(404, "Hesab tapılmadı.");
     res.json(rows[0]);

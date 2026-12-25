@@ -119,6 +119,7 @@ test("game profiles CRUD is private, validates fields and never accepts password
   const body = {
     game: "mobile-legends",
     label: "Main account",
+    playerName: "Oyunçu",
     playerId: "123456789",
     serverId: "1234",
   };
@@ -142,6 +143,7 @@ test("game profiles CRUD is private, validates fields and never accepts password
   const saved = await send(a, "post", "game-accounts", body);
   assert.equal(saved.status, 201, JSON.stringify(saved.body));
   const id = saved.body.id;
+  assert.equal((await a.agent.get("/api/customer/game-accounts")).body.rows[0].playerName, body.playerName);
   assert.equal((await send(a, "post", "game-accounts", body)).status, 409);
   assert.equal(
     (await b.agent.get("/api/customer/game-accounts")).body.rows.length,
