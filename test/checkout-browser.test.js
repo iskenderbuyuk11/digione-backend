@@ -96,6 +96,17 @@ test("Chromium checkout: native selection, mobile sizes, one POST, refresh, stat
     await page.evaluate(()=>document.documentElement.dataset.theme="dark");
     await page.locator('a[href="#order-tracking"]').click();
     assert.ok(page.url().endsWith("#order-tracking"));
+    const tracking=page.locator("#order-tracking");
+    assert.equal(await tracking.locator('[aria-current="step"] strong').innerText(),"Tamamlanıb");
+    assert.equal(await tracking.locator(".ct-tool-icon svg").count(),4);
+    for(const width of [1440,390,320]){
+      await page.setViewportSize({width,height:900});
+      assert.equal(await tracking.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+      if(process.env.DIGIONE_QA_SCREENSHOTS)await tracking.screenshot({path:path.join(process.env.DIGIONE_QA_SCREENSHOTS,"tracking"+width+".png")});
+    }
+    await tracking.locator('[data-operation="refresh"]').click();
+    await tracking.getByText("Status yoxlanıldı.").waitFor({timeout:4000});
+    assert.ok(await page.evaluate(()=>scrollY>0));
     await page.setViewportSize({width:390,height:900});await page.evaluate(()=>scrollTo(0,0));
     if(process.env.DIGIONE_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.DIGIONE_QA_SCREENSHOTS,"success-mobile.png")});
     await page.evaluate(()=>{sessionStorage.setItem("qa-mode","insufficient");});await page.goto(fixtureOrigin+"/checkout");await page.locator('.ct-pay-card--wallet input').waitFor({state:"attached"});
