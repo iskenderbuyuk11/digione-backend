@@ -36,7 +36,7 @@ test("Chromium checkout: native selection, mobile sizes, one POST, refresh, stat
       window.__qaCalls=[];
       window.__qaMode=sessionStorage.getItem("qa-mode")||"wallet";
       window.__qaStatus=sessionStorage.getItem("qa-status")||"paid";
-      const order=()=>({id:"qa-order",number:12345,created_at:"2026-12-21T12:00:00Z",payment_method:window.__qaMode==="epoint"?"epoint":window.__qaMode==="manual"?"manual":"wallet",payment_status:window.__qaStatus,status:window.__qaStatus==="paid"?"completed":window.__qaStatus==="failed"?"failed":window.__qaStatus==="cancelled"?"cancelled":"pending",total_cents:850,items:[{...fixture,quantity:1,unit_cents:1000}],history:[{status:"pending",created_at:"2026-12-21T12:00:00Z"}],codes:window.__qaStatus==="paid"?[{productId:"qa",code:"SYNTHETIC-QA"}]:[]});
+      const order=()=>({id:window.__qaMode==="manual"?"qa-manual":"qa-order",number:12345,created_at:"2026-12-21T12:00:00Z",payment_method:window.__qaMode==="epoint"?"epoint":window.__qaMode==="manual"?"manual":"wallet",payment_status:window.__qaStatus,status:window.__qaStatus==="paid"?"completed":window.__qaStatus==="failed"?"failed":window.__qaStatus==="cancelled"?"cancelled":"pending",total_cents:850,items:[{...fixture,quantity:1,unit_cents:1000}],history:[{status:"pending",created_at:"2026-12-21T12:00:00Z"}],codes:window.__qaStatus==="paid"?[{productId:"qa",code:"SYNTHETIC-QA"}]:[]});
       window.DigioneApi={refreshSession:async()=>({id:"qa-user"}),async request(endpoint,options={}){
         window.__qaCalls.push({endpoint,body:options.body});
         if(endpoint==="customer/summary")return {customer:{id:"qa-user"},balance:0,walletBalanceCents:5000,manualPayments:true,paymentInstructions:"QA bank instruction"};
@@ -44,7 +44,7 @@ test("Chromium checkout: native selection, mobile sizes, one POST, refresh, stat
         if(endpoint.startsWith("upsell?"))return {rows:[]};
         if(endpoint==="customer/checkout/quote")return {totalCents:850,subtotalCents:1000,discountCents:150,loyaltyDiscountCents:0,paymentMethods:window.__qaMode==="epoint"?[{id:"epoint",name:"Epoint"}]:window.__qaMode==="sandbox"?[{id:"sandbox",name:"Test ödənişi"}]:[{id:"wallet",name:"DIGIONE balansı ilə ödə",balanceCents:window.__qaMode==="insufficient"?500:5000,available:window.__qaMode!=="insufficient",shortfallCents:window.__qaMode==="insufficient"?350:0},{id:"manual",name:"Bank köçürməsi"}],pendingPaymentMethods:[{id:"giftcard",name:"Giftcard.az",message:"İnteqrasiya hazırlanır"}]};
         if(endpoint==="customer/orders"){sessionStorage.setItem("qa-posts",String(Number(sessionStorage.getItem("qa-posts")||0)+1));await new Promise(r=>setTimeout(r,130));if(window.__qaMode==="epoint" && options.body.expectedTotalCents===850 && options.body.paymentMethod==="epoint")return {order:order(),redirectUrl:"https://bank.example.test/pay"};return {order:{id:"qa-order"}};}
-        if(endpoint==="customer/orders/qa-order")return order();
+        if(endpoint==="customer/orders/qa-order"||endpoint==="customer/orders/qa-manual")return order();
         if(endpoint==="customer/sandbox-payments")return {testPayment:{id:"qa-test"}};
         if(endpoint==="customer/sandbox-payments/qa-test")return {testPayment:{test:true,status:"test_succeeded",number:"TST-1",totalCents:850,createdAt:order().created_at,items:[{name:"QA",unitCents:850,quantity:1}]}};
         throw Error("Unexpected fixture endpoint "+endpoint);
@@ -117,11 +117,27 @@ test("Chromium checkout: native selection, mobile sizes, one POST, refresh, stat
     assert.match(await page.locator(".ct-result-hero").textContent(),/Ödəniş təsdiqlənmədi/);
     assert.equal(await page.locator(".ct-result-page").evaluate(el=>el.scrollWidth>el.clientWidth),false);
     if(process.env.DIGIONE_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.DIGIONE_QA_SCREENSHOTS,"epoint-failed.png")});
+    await page.emulateMedia({reducedMotion:"no-preference"});
     await page.evaluate(()=>sessionStorage.setItem("qa-status","paid"));
     await page.reload();
     await page.locator('[data-result-state="paid"]').waitFor();
     assert.match(await page.locator(".ct-result-hero").textContent(),/Ödəniş uğurla tamamlandı/);
+    const fireworks=page.locator("canvas.ct-result-confetti");
+    await fireworks.waitFor({timeout:3000});
+    assert.equal(await fireworks.evaluate(c=>getComputedStyle(c).pointerEvents),"none");
+    await page.waitForFunction(()=>{
+      const c=document.querySelector("canvas.ct-result-confetti");
+      if(!c)return false;
+      const ctx=c.getContext("2d");
+      return [0,Math.floor(c.width*.75)].every(x=>new Uint32Array(ctx.getImageData(x,0,Math.floor(c.width/4),c.height).data.buffer).some(n=>n));
+    });
+    await page.waitForTimeout(620);
     if(process.env.DIGIONE_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.DIGIONE_QA_SCREENSHOTS,"epoint-success.png")});
+    await fireworks.waitFor({state:"detached",timeout:5000});
+    await context.grantPermissions(["clipboard-read","clipboard-write"],{origin:fixtureOrigin});
+    await page.click("[data-ticket-copy]");
+    await page.waitForSelector("[data-ticket-copy].is-copied");
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"DGN-12345");
     await page.goto(fixtureOrigin+"/checkout?epoint=error");
     await page.getByText("Sifariş müəyyən edilmədi").waitFor();
     assert.deepEqual(errors,[]);
