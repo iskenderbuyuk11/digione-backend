@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "node scripts/setup.js",
     "migrate": "node scripts/migrate.js",
+    "import:catalog": "node scripts/import-catalog.js",
     "seed": "node scripts/seed.js",
     "start": "node src/index.js",
     "dev": "node --watch scripts/local.js",
