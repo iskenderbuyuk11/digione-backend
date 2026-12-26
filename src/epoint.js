@@ -19,15 +19,15 @@ function signature(data) {
 
 const referencePattern = /^[a-zA-Z0-9_-]{1,128}$/;
 
-export async function requestEpoint(order) {
+export async function requestEpoint(order, {topup=false}={}) {
   if (!epointAvailable() || order.currency !== "AZN")
     fail(503, "Epoint aktiv deyil.");
-  const url = new URL("/checkout", config.origin);
-  url.searchParams.set("order", order.id);
+  const url = new URL(topup ? "/balance" : "/checkout", config.origin);
+  url.searchParams.set(topup ? "topup" : "order", order.id);
   const payload = {
     public_key: config.epointPublicKey,
     order_id: order.id,
-    description: "DIGIONE DGN-" + order.number,
+    description: topup ? "DIGIONE balans artırılması" : "DIGIONE DGN-" + order.number,
     amount: order.total_cents / 100,
     currency: "AZN",
     language: "az",

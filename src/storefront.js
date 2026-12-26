@@ -1,3 +1,4 @@
+import { mountTopups } from "./wallet-topups.js";
 import {
   cartIdentity,
   selectVariant,
@@ -527,6 +528,7 @@ store.post("/games/pubg/player", playerLookupLimit, async (req, res) => {
   res.set("Cache-Control", "no-store");
   res.json(await lookupPubg(req.body.playerId, req.customer?.id || null));
 });
+mountTopups(store,customerOnly,publicLimit);
 store.get("/customer/overview", customerOnly, async (req, res) =>
   res.json({
     loyalty: await loyaltyFor(req.customer.id),
@@ -1061,6 +1063,32 @@ store.get("/customer/review-products", customerOnly, async (req, res) => {
     )
   ).rows;
   res.json({ items: rows });
+});
+// Keep viewer-specific reactions outside the shared storefront cache.
+const reviewVisible = `e.collection='reviews' AND e.deleted_at IS NULL
+  AND e.data->>'status'='published' AND e.data->>'active' IS DISTINCT FROM 'false'
+  AND e.data->>'isSample' IS DISTINCT FROM 'true'`;
+store.get("/review-likes", async (req,res) => {
+  const {rows} = await pool.query(
+    `SELECT e.id, count(l.customer_id)::int AS count,
+      coalesce(bool_or(l.customer_id=$1),false) AS liked
+     FROM entities e LEFT JOIN review_likes l ON l.review_id=e.id
+     WHERE ${reviewVisible} GROUP BY e.id`, [req.customer?.id || null]);
+  res.set("Cache-Control","private, no-store").json({rows});
+});
+store.post("/customer/reviews/:id/like", customerOnly, publicLimit, async (req,res) => {
+  const id=req.params.id, liked=req.body?.liked;
+  if(typeof liked!=="boolean") fail(422,"Bəyənmə seçimi düzgün deyil.");
+  const result=await transaction(async client=>{
+    if(!(await client.query(`SELECT id FROM entities e WHERE e.id=$1 AND ${reviewVisible} FOR UPDATE`,[id])).rowCount)
+      fail(404,"Rəy tapılmadı.");
+    const args=[id,req.customer.id];
+    if(liked) await client.query("INSERT INTO review_likes(review_id,customer_id) VALUES($1,$2) ON CONFLICT DO NOTHING",args);
+    else await client.query("DELETE FROM review_likes WHERE review_id=$1 AND customer_id=$2",args);
+    const {rows}=await client.query("SELECT count(*)::int AS count FROM review_likes WHERE review_id=$1",[id]);
+    return {id,liked,count:rows[0].count};
+  });
+  res.json(result);
 });
 store.post("/customer/reviews", customerOnly, publicLimit, async (req, res) => {
   const name = String(req.body.fullName || "").trim(),

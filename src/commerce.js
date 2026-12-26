@@ -1,3 +1,4 @@
+import {paymentOptions,pricePayment} from "./payment-pricing.js";
 import {
   subscriptionPlan,
   applyPaidSubscriptions,
@@ -371,6 +372,10 @@ export async function quoteOrder(
     const q = await prepareCart(customer, input, client);
     const settings = await getConfig("settings", client);
     const walletBalanceCents = await walletAmount(customer.id, client);
+    const paymentMethods = sandboxAvailable ? [{id:"sandbox",name:"Test ödənişi · simulyasiya"}]
+      : settings.maintenance ? [] : paymentOptions(q.total,walletBalanceCents);
+    const method = paymentMethods.find(m=>m.id===input.paymentMethod) ||
+      paymentMethods.find(m=>m.available!==false) || paymentMethods[0];
     return {
       items: q.items.map((i) => ({
         id: i.cartKey,
@@ -385,25 +390,10 @@ export async function quoteOrder(
       bonusSpent: q.spent,
       familyBonusSpent: q.family.spend,
       familyBonusCap: q.family.cap,
-      totalCents: q.total,
+      ...pricePayment(q.total,method?.id),
       currency: "AZN",
       walletBalanceCents,
-      paymentMethods: sandboxAvailable
-        ? [{ id: "sandbox", name: "Test ödənişi · simulyasiya" }]
-        : settings.maintenance ? [] : [
-            ...(settings.manualPayments && String(settings.paymentInstructions || "").trim() ? [{ id: "manual", name: "Bank köçürməsi" }] : []),
-            { id: "wallet", name: "DIGIONE balansı ilə ödə", balanceCents: walletBalanceCents, available: walletBalanceCents >= q.total, shortfallCents: Math.max(0, q.total-walletBalanceCents) },
-            ...(epointAvailable() && q.total > 0 ? [{ id: "epoint", name: "Epoint ilə kartla ödə" }] : []),
-          ],
-      pendingPaymentMethods: [
-        {
-          id: "giftcard",
-          name: "Giftcard.az",
-          status: "integration_pending",
-          message:
-            "Giftcard.az inteqrasiyası provayderin API məlumatları alındıqdan sonra aktivləşdiriləcək.",
-        },
-      ],
+      paymentMethods,
       quotedAt: new Date().toISOString(),
     };
   });
@@ -487,12 +477,13 @@ export async function createOrder(customer, input) {
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
       return previous;
     }
-    const { items, subtotal, reduction, spent, total, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
+    const { items, subtotal, reduction, spent, total:netTotal, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
+    const {totalCents:total,feeCents,feeBps}=pricePayment(netTotal,input.paymentMethod);
     if((useWallet || useEpoint) && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
+        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent,fee_cents,fee_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *",
         [
           customer.id,
           subtotal,
@@ -508,7 +499,7 @@ export async function createOrder(customer, input) {
           loyaltyBonusPercent,
           family.familyId,
           family.spend,
-          family.percent,
+          family.percent,feeCents,feeBps,
         ],
       )
     ).rows[0];
@@ -516,7 +507,7 @@ export async function createOrder(customer, input) {
     await insertGift(client, order, gift);
     for (const item of items) {
       await client.query(
-        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan,upsell_offer_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+        "INSERT INTO order_items(order_id,product_id,name,category_id,quantity,unit_cents,bonus_per_unit,delivery,game_account,variant_sku,variant_name,cost_cents,cost_recorded,subscription_plan,upsell_offer_id,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
         [
           order.id,
           item.id,
@@ -532,7 +523,7 @@ export async function createOrder(customer, input) {
           item.costCents,
           item.costRecorded,
           item.subscriptionPlan,
-          item.offerId,
+          item.offerId,item.image || null,
         ],
       );
       if (item.codes) {
@@ -812,11 +803,11 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
   );
   let personalEarned = 0;
   if (bonus.active) {
-    const cashback = Math.round((order.total_cents * Number(bonus.percent || 0)) / 100);
+    const cashback = Math.round(((order.total_cents - (order.fee_cents || 0)) * Number(bonus.percent || 0)) / 100);
     const requestedAmount =
       items.reduce((s, i) => s + i.quantity * i.bonus_per_unit, 0) +
       cashback +
-      Math.round((order.total_cents * Number(order.loyalty_bonus_percent || 0)) / 100) +
+      Math.round(((order.total_cents - (order.fee_cents || 0)) * Number(order.loyalty_bonus_percent || 0)) / 100) +
       Number(bonus.campaignBonus || 0);
     const amount = Math.min(
       requestedAmount,
@@ -1111,7 +1102,8 @@ export async function orderDetails(id, customerId = null) {
   ).rows[0];
   if (!order) fail(404, "Sifariş tapılmadı.");
   order.items = (
-    await pool.query("SELECT * FROM order_items WHERE order_id=$1", [id])
+    await pool.query(`SELECT i.*,p.data->>'image' AS catalog_image FROM order_items i
+      LEFT JOIN entities p ON p.collection='products' AND p.id=i.product_id WHERE i.order_id=$1`, [id])
   ).rows;
   order.history = (
     await pool.query(

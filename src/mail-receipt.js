@@ -87,7 +87,7 @@ export async function receiptData(id, customerId, source = "order") {
     ? "SELECT number,items,created_at,subtotal_cents,discount_cents,bonus_spent,total_cents,status,'sandbox' payment_method FROM sandbox_payments"
     : demo
       ? "SELECT number,created_at,total_cents,0 discount_cents,0 bonus_spent,total_cents subtotal_cents,status,'demo' payment_method, jsonb_build_array(jsonb_build_object('productId',product_id,'name',product_name,'quantity',quantity,'unitCents',unit_cents)) items FROM demo_orders"
-      : "SELECT number,created_at,subtotal_cents,discount_cents,bonus_spent,total_cents,status,payment_method,payment_status,paid_at,EXISTS(SELECT 1 FROM payments p WHERE p.order_id=orders.id AND p.provider IN ('demo','test','sandbox')) simulated FROM orders";
+      : "SELECT number,created_at,subtotal_cents,discount_cents,bonus_spent,fee_cents,fee_bps,total_cents,status,payment_method,payment_status,paid_at,EXISTS(SELECT 1 FROM payments p WHERE p.order_id=orders.id AND p.provider IN ('demo','test','sandbox')) simulated FROM orders";
   const o = (
     await pool.query(sql + " WHERE id=$1 AND customer_id=$2", [id, customerId])
   ).rows[0];
@@ -168,6 +168,7 @@ export function receiptLines(o) {
         : (o.cashback || 0) + " xal",
     ],
     ...(o.family ? [["Ailə bonusu", o.family + " xal"]] : []),
+    ...(o.fee_bps ? [["Komissiya (" + o.fee_bps/100 + "%)",money(o.fee_cents)]] : []),
     ["Yekun ödəniş", money(o.total_cents)],
   ];
 }

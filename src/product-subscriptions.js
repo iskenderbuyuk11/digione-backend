@@ -1,3 +1,6 @@
+import { paymentOptions, pricePayment } from "./payment-pricing.js";
+import { walletAmount } from "./wallet.js";
+import { epointAvailable } from "./epoint.js";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig } from "./security.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
@@ -150,12 +153,13 @@ const select = `SELECT s.*, ${statusSql} AS current_status,
  (SELECT o.id FROM orders o WHERE o.renewal_subscription_id=s.id AND o.status='pending' AND o.payment_status='unpaid' LIMIT 1) AS pending_order_id,
  (SELECT coalesce(jsonb_agg(jsonb_build_object('order_id',p.order_id,'number',o.number,'starts_at',p.starts_at,'ends_at',p.ends_at,'refunded_at',p.refunded_at) ORDER BY p.id DESC),'[]'::jsonb) FROM product_subscription_periods p JOIN orders o ON o.id=p.order_id WHERE p.subscription_id=s.id) AS history`;
 export async function listCustomerSubscriptions(customerId) {
+  const balance=await walletAmount(customerId);
   return (
     await pool.query(
       `${select} FROM product_subscriptions s WHERE s.customer_id=$1 ORDER BY s.expires_at DESC,s.id`,
       [customerId],
     )
-  ).rows;
+  ).rows.map(s=>({...s,paymentMethods:paymentOptions(s.renewal_cents,balance)}));
 }
 export async function createRenewalOrder(customer, input, payWalletOrder) {
   const id = input.renewalSubscriptionId;
@@ -168,11 +172,13 @@ export async function createRenewalOrder(customer, input, payWalletOrder) {
     fail(422, "Əməliyyat açarı etibarlı deyil.");
   const settings = await getConfig("settings");
   const useWallet = input.paymentMethod === "wallet";
-  if (input.paymentMethod && !["manual","wallet"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
+  const method=input.paymentMethod || "manual";
+  if(method==="epoint" && !epointAvailable())fail(503,"Epoint aktiv deyil.");
+  if (input.paymentMethod && !["manual","wallet","epoint"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
   if(useWallet && typeof payWalletOrder !== "function") fail(503,"Ödəniş xidməti əlçatan deyil.");
   if (
     settings.maintenance ||
-    (!useWallet && (!settings.manualPayments ||
+    (method==="manual" && (!settings.manualPayments ||
     !String(settings.paymentInstructions || "").trim()))
   )
     fail(503, "Real ödəniş üsulu hazırda aktiv deyil.");
@@ -202,13 +208,14 @@ export async function createRenewalOrder(customer, input, payWalletOrder) {
       )
     ).rows[0];
     if (previous) {
-      if (previous.renewal_subscription_id !== id || (previous.payment_method === "wallet") !== useWallet)
+      if (previous.renewal_subscription_id !== id || previous.payment_method !== method)
         fail(409, "Əməliyyat açarı artıq istifadə olunub.");
       return previous;
     }
     if (s.status !== "active")
       fail(409, "Bu abunəliyi yeniləmək üçün dəstəyə müraciət edin.");
-    if(useWallet && input.expectedTotalCents!==s.renewal_cents) fail(409,"Yenilənmə məbləği dəyişib. Səhifəni yeniləyin.");
+    const price=pricePayment(s.renewal_cents,method);
+    if(method!=="manual" && input.expectedTotalCents!==price.totalCents) fail(409,"Yenilənmə məbləği dəyişib. Səhifəni yeniləyin.");
     const pending = (
       await client.query(
         "SELECT * FROM orders WHERE renewal_subscription_id=$1 AND status='pending' AND payment_status='unpaid'",
@@ -216,13 +223,13 @@ export async function createRenewalOrder(customer, input, payWalletOrder) {
       )
     ).rows[0];
     if (pending) {
-      if (useWallet) fail(409,"Bu abunəlik üçün artıq bank köçürməsi sifarişi mövcuddur. Əvvəlcə onu tamamlayın və ya ləğv edin.");
+      if (pending.payment_method!==method) fail(409,"Bu abunəlik üçün artıq ödəniş sifarişi mövcuddur. Əvvəlcə onu tamamlayın və ya ləğv edin.");
       return pending;
     }
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id) VALUES($1,$2,$2,$3,$5,0,$4) RETURNING *",
-        [customer.id, s.renewal_cents, input.idempotencyKey, id, useWallet ? "wallet" : "manual"],
+        "INSERT INTO orders(customer_id,subtotal_cents,total_cents,idempotency_key,payment_method,bonus_cap_cents,renewal_subscription_id,fee_cents,fee_bps) VALUES($1,$2,$6,$3,$5,0,$4,$7,$8) RETURNING *",
+        [customer.id, s.renewal_cents, input.idempotencyKey, id, method,price.totalCents,price.feeCents,price.feeBps],
       )
     ).rows[0];
     await client.query(

@@ -1,3 +1,4 @@
+import { settleTopup } from "./wallet-topups.js";
 import { changeOrder, confirmPayment, fulfill } from "./commerce.js";
 import { fail, transaction } from "./db.js";
 import { readEpointResult, requestEpoint } from "./epoint.js";
@@ -71,6 +72,7 @@ export async function startEpoint(id) {
 export async function epointCallback(req, res) {
   const result = readEpointResult(req.body);
   const paid = await transaction(async (client) => {
+    if (await settleTopup(client,result)) return false;
     const order = await lockOrder(client, result.orderId);
     const checkout = (
       await client.query(
