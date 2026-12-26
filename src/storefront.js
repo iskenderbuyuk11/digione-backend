@@ -390,6 +390,10 @@ async function buildPublicData() {
       !link.username && !link.password && ["buykon.com", "www.buykon.com"].includes(link.hostname);
     if (link.origin !== storefrontOrigin && !legacy) return value;
 
+    if (
+      (/^\/melumat(?:\.html)?\/?$/.test(link.pathname) && link.searchParams.get("topic") === "about") ||
+      /^\/melumat\/topic=about\/?$/.test(link.pathname)
+    ) return "/haqqimizda" + link.hash;
     const categoryId = link.searchParams.get("sub") || link.searchParams.get("category");
     const category = categories.find((item) => item.id === categoryId);
     if (/^\/kateqoriya(?:\.html)?$/.test(link.pathname) && category) return category.url + link.hash;

@@ -54,6 +54,10 @@ const pages = {
     "Xəbərlər",
     "Digione-dən dərc edilmiş xəbərlər və rəqəmsal məhsul bələdçiləri.",
   ],
+  "/haqqimizda": [
+    "Haqqımızda — Digione.az",
+    "Digione-un tarixçəsi, təsisçisi Isgender Pashayev, rəqəmsal məhsullarımız, sifariş prosesi və əlaqə məlumatları.",
+  ],
   "/melumat": [
     "Məlumat mərkəzi",
     "Digione haqqında məlumat, əlaqə və alış-veriş qaydaları.",
@@ -403,7 +407,7 @@ export function sitemap(data) {
     "/populyar",
     "/kateqoriya",
     "/xeberler",
-    "/melumat",
+    "/haqqimizda",
     "/melumat/topic=terms",
     "/melumat/topic=privacy",
     "/legal",

@@ -39,7 +39,7 @@ try {
     "populyar",
     "kateqoriya",
     "xeberler",
-    "melumat",
+    "haqqimizda",
     "legal",
   ])
     await write(n + ".html", "pages/" + n + ".html", "/" + n);

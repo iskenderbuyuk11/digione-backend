@@ -122,7 +122,7 @@ export function createApp() {
       threshold: 1024,
       filter: (req, res) =>
         req.method === "GET" &&
-        /^\/(?:$|assets\/|product\/|category\/|kateqoriya|endirimler|populyar|siralama|xeberler|melumat|sitemap\.xml|robots\.txt|api\/(?:public$|storefront-data\.js$))/.test(
+        /^\/(?:$|assets\/|product\/|category\/|kateqoriya|endirimler|populyar|siralama|xeberler|melumat|haqqimizda|sitemap\.xml|robots\.txt|api\/(?:public$|storefront-data\.js$))/.test(
           req.originalUrl.split("?")[0],
         ) &&
         compression.filter(req, res),
@@ -325,8 +325,13 @@ export function createApp() {
   app.get(/^\/legal(?:\/[a-z0-9-]+)?\/?$/, (req, res) =>
     sendPage(res, "pages/legal.html"),
   );
+  app.get(["/haqqimizda.html", "/melumat/topic=about"], (req, res) =>
+    res.redirect(301, "/haqqimizda"),
+  );
+  app.get(/^\/haqqimizda\/$/, (req, res) => res.redirect(301, "/haqqimizda"));
   app.get(["/melumat", "/melumat.html"], (req, res, next) => {
     const topic = req.query.topic;
+    if (!topic || topic === "about") return res.redirect(301, "/haqqimizda");
     if (topic !== "terms" && topic !== "privacy") return next();
     return res.redirect(301, "/melumat/topic=" + topic);
   });
@@ -465,6 +470,7 @@ export function createApp() {
   const html = new Map([
     ["/", "index.html"],
     ["/siralama", "siralama.html"],
+    ["/haqqimizda", "haqqimizda.html"],
     ...[
       "index",
       "endirimler",
