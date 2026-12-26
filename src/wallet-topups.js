@@ -17,6 +17,19 @@ export function mountTopups(store,auth,limit) {
   store.post(path+"/quote",auth,limit,async(req,res)=>{
     res.json({paymentMethods:await quote(req.body?.amountCents)});
   });
+  store.get(path,auth,async(req,res)=>{
+    const page = Number(req.query.page || 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) fail(422,"Səhifə nömrəsi yanlışdır.");
+    const {rows} = await pool.query(
+      `SELECT t.id,t.amount_cents,t.fee_cents,t.status,t.created_at,
+              l.balance_before_cents,l.balance_after_cents
+       FROM wallet_topups t LEFT JOIN customer_wallet_ledger l
+         ON l.topup_id=t.id AND l.customer_id=t.customer_id
+       WHERE t.customer_id=$1 ORDER BY t.created_at DESC,t.id DESC LIMIT 21 OFFSET $2`,
+      [req.customer.id,(page-1)*20],
+    );
+    res.set("Cache-Control","private, no-store").json({items:rows.slice(0,20),hasMore:rows.length>20});
+  });
   store.get(path+"/:id",auth,async(req,res)=>{
     if (!uuid.test(req.params.id)) fail(404,"Əməliyyat tapılmadı.");
     const {rows} = await pool.query('SELECT id,status,amount_cents AS "amountCents" FROM wallet_topups WHERE id=$1 AND customer_id=$2',[req.params.id,req.customer.id]);

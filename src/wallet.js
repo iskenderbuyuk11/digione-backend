@@ -224,8 +224,8 @@ export async function walletHistory(
   return (
     await client.query(
       `SELECT l.id,l.operation_type,l.amount_cents,l.balance_before_cents,l.balance_after_cents,l.order_id,o.number AS order_number,l.created_at,
-      ${internal ? "l.reason,l.admin_reason,l.admin_id,a.name AS admin_name" : "CASE WHEN l.operation_type='legacy' THEN 'Balans əməliyyatı' ELSE l.reason END AS reason"}
-      FROM customer_wallet_ledger l LEFT JOIN orders o ON o.id=l.order_id ${internal ? "LEFT JOIN administrators a ON a.id=l.admin_id" : ""}
+      ${internal ? "l.reason,l.admin_reason,l.admin_id,a.name AS admin_name" : "CASE WHEN l.operation_type='legacy' THEN 'Balans əməliyyatı' ELSE l.reason END AS reason,t.id AS topup_id,t.fee_cents,t.status"}
+      FROM customer_wallet_ledger l LEFT JOIN orders o ON o.id=l.order_id ${internal ? "LEFT JOIN administrators a ON a.id=l.admin_id" : "LEFT JOIN wallet_topups t ON t.id=l.topup_id AND t.customer_id=l.customer_id"}
       WHERE l.customer_id=$1 ORDER BY l.created_at DESC,l.id DESC LIMIT 100`,
       [customerId],
     )
