@@ -123,7 +123,7 @@ export function renderSeo(
     "@id": origin + "/#organization",
     name: brand,
     url: origin + "/",
-    logo: absolute(settings.logo || "/assets/brands/digione-logo.png"),
+    logo: absolute(settings.logo || "/assets/brands/digione-social.webp"),
   };
   if (indexable)
     schema.push(organization, {
@@ -135,7 +135,9 @@ export function renderSeo(
       publisher: { "@id": organization["@id"] },
     });
   let image = absolute(
-    settings.seoImage || settings.logo || "/assets/brands/digione-logo.png",
+    settings.seoImage || (new Date().getUTCMonth() === 11
+      ? "/assets/brands/digione-holiday.webp"
+      : "/assets/brands/digione-social.webp"),
   );
   const breadcrumb = [
     {

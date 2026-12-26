@@ -135,7 +135,7 @@ export const defaultWheel = {
   buttonText: "Çarxı fırlat",
   resultText: "Mükafatın hazırdır",
   animationSeconds: 6,
-  logo: "/assets/brands/digione-mark-light.png",
+  logo: "/assets/brands/digione-mark-dark.png",
   soundEnabled: false,
   dailyLimit: 1,
   dailyMinimum: 5,
