@@ -122,7 +122,7 @@ export function createApp() {
       threshold: 1024,
       filter: (req, res) =>
         req.method === "GET" &&
-        /^\/(?:$|assets\/|product\/|category\/|kateqoriya|endirimler|populyar|xeberler|melumat|sitemap\.xml|robots\.txt|api\/(?:public$|storefront-data\.js$))/.test(
+        /^\/(?:$|assets\/|product\/|category\/|kateqoriya|endirimler|populyar|siralama|xeberler|melumat|sitemap\.xml|robots\.txt|api\/(?:public$|storefront-data\.js$))/.test(
           req.originalUrl.split("?")[0],
         ) &&
         compression.filter(req, res),
@@ -464,6 +464,7 @@ export function createApp() {
   );
   const html = new Map([
     ["/", "index.html"],
+    ["/siralama", "siralama.html"],
     ...[
       "index",
       "endirimler",

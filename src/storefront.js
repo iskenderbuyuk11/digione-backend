@@ -40,7 +40,7 @@ import {
 import { mailReady, sendMail } from "./mail.js";
 import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
-import { loyaltyFor } from "./loyalty.js";
+import { loyaltyFor, loyaltyProgress } from "./loyalty.js";
 import { extensionPolicy } from "./commerce-extensions.js";
 import {activeOffers,offerPrice} from "./upsell.js";
 import { googleReady } from "./google-auth.js";
@@ -53,8 +53,11 @@ const leaderboardLimit = rateLimit({ windowMs: 60000, limit: 60, standardHeaders
 store.get("/leaderboard", leaderboardLimit, async (req, res) => {
   const period = req.query.period ?? "month";
   if (!["month", "all"].includes(period)) fail(422, "Invalid leaderboard period.");
+  const limit = req.query.limit === "30" ? 30 : 5;
+  const policy = await getConfig("bonus");
   const { rows } = await pool.query(`
-    SELECT c.name,c.avatar,sum(o.total_cents) AS total_cents
+    WITH leaders AS (
+    SELECT c.id,c.name,c.avatar,c.public_id,sum(o.total_cents) AS total_cents,count(*) AS purchases
     FROM orders o JOIN customers c ON c.id=o.customer_id
     WHERE c.active AND c.leaderboard_visible AND o.currency='AZN'
       AND o.status='completed' AND o.payment_status='paid' AND o.total_cents>0
@@ -68,8 +71,13 @@ store.get("/leaderboard", leaderboardLimit, async (req, res) => {
         WHERE i.order_id=o.id AND e.data->>'isSample'='true')
       AND ($1='all' OR o.completed_at >= date_trunc('month',now() AT TIME ZONE 'Asia/Baku') AT TIME ZONE 'Asia/Baku')
     GROUP BY c.id,c.name,c.avatar,c.public_id
-    ORDER BY total_cents DESC,count(*) DESC,c.public_id ASC LIMIT 3
-  `, [period]);
+    ORDER BY total_cents DESC,purchases DESC,c.public_id ASC LIMIT $2
+    )
+    SELECT l.name,l.avatar,l.total_cents,
+      (SELECT coalesce(sum(a.total_cents),0) FROM orders a
+       WHERE a.customer_id=l.id AND a.status='completed' AND a.payment_status='paid') AS lifetime
+    FROM leaders l ORDER BY l.total_cents DESC,l.purchases DESC,l.public_id ASC
+  `, [period,limit]);
   res.set("Cache-Control", "no-store").json({ period, rows: rows.map((row, index) => {
     const first = String(row.name || "").trim().split(/\s+/)[0];
     const name = /^[\p{L}\p{M}.'’-]{1,40}$/u.test(first) && !String(row.name).includes("@") ? first : "DIGIONE";
@@ -82,7 +90,8 @@ store.get("/leaderboard", leaderboardLimit, async (req, res) => {
             !url.port && !url.username && !url.password) avatar = url.href;
       } catch {}
     }
-    return { rank: index + 1, name, avatar, totalCents: Number(row.total_cents) };
+    const {id, name:level} = loyaltyProgress(Number(row.lifetime),policy);
+    return { rank: index + 1, name, avatar, level, levelId:id, totalCents: Number(row.total_cents) };
   }) });
 });
 const publicLimit = rateLimit({
