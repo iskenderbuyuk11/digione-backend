@@ -8,7 +8,7 @@ import { pool } from "./db.js";
 const envToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const envChat = (process.env.TELEGRAM_CHAT_ID || "").trim();
 const geoKey = (process.env.IP_GEO_API_KEY || "").trim();
-const hashIp = (ip) => crypto.createHmac("sha256", config.sessionSecret).update(ip).digest("hex");
+export const hashIp = (ip) => crypto.createHmac("sha256", config.sessionSecret).update(ip).digest("hex");
 
 export function trustedProxyAddresses() {
   const value = (process.env.TRUST_PROXY || "").trim();
@@ -35,9 +35,9 @@ export function clientIp(req) {
   return net.isIP(String(ip || "")) ? String(ip).replace(/^::ffff:/, "") : "0.0.0.0";
 }
 
-function userAgentInfo(value = "") {
+export function userAgentInfo(value = "") {
   const ua = String(value).slice(0, 512);
-  const browserMatch = ua.match(/(Edg|OPR|Chrome|CriOS|Firefox|FxiOS|Version|Safari)\/([\d.]+)/i);
+  const browserMatch = ua.match(/(Edg|OPR)\/([\d.]+)/i) || ua.match(/(Chrome|CriOS|Firefox|FxiOS|Version|Safari)\/([\d.]+)/i);
   const browser = browserMatch
     ? `${({ Edg: "Edge", OPR: "Opera", Chrome: "Chrome", CriOS: "Chrome iOS", Firefox: "Firefox", FxiOS: "Firefox iOS", Version: "Safari", Safari: "Safari" })[browserMatch[1]] || browserMatch[1]} ${browserMatch[2]}`
     : /bot|crawler|spider/i.test(ua) ? "Bot" : "Naməlum";
@@ -54,7 +54,7 @@ function userAgentInfo(value = "") {
   return { userAgent: ua, browser, operatingSystem, device };
 }
 
-async function sendTelegram({ text, entities }) {
+export async function sendTelegram({ text, entities }) {
   if (!envToken || !envChat) return false;
   try {
     const response = await fetch(`https://api.telegram.org/bot${envToken}/sendMessage`, {
@@ -114,11 +114,11 @@ export async function recordAdminSecurityEvent(req, eventType, status, options =
     );
     const row = inserted.rows[0];
     const notifyNewIp = eventType === "page_view" && ipState.new_ip;
-    const notifyFailure = eventType === "login_failed" && (!ipState.last_failure_notice_at || Date.now() - new Date(ipState.last_failure_notice_at).getTime() > 120000);
-    const notifyThreshold = eventType === "login_failed" && failures >= 5 && (!ipState.last_threshold_notice_at || Date.now() - new Date(ipState.last_threshold_notice_at).getTime() > 900000);
+    const notifyFailure = ["login_failed","mfa_failed"].includes(eventType) && (!ipState.last_failure_notice_at || Date.now() - new Date(ipState.last_failure_notice_at).getTime() > 120000);
+    const notifyThreshold = ["login_failed","mfa_failed"].includes(eventType) && failures >= 5 && (!ipState.last_threshold_notice_at || Date.now() - new Date(ipState.last_threshold_notice_at).getTime() > 900000);
     const notifyBlock = eventType === "login_blocked" && (!ipState.last_block_notice_at || Date.now() - new Date(ipState.last_block_notice_at).getTime() > 900000);
     const notifySuspicious = eventType === "suspicious_activity" && (!ipState.last_suspicious_notice_at || Date.now() - new Date(ipState.last_suspicious_notice_at).getTime() > 900000);
-    if (eventType === "login_failed" || eventType === "login_blocked" || eventType === "suspicious_activity") {
+    if (eventType === "mfa_failed" || eventType === "login_failed" || eventType === "login_blocked" || eventType === "suspicious_activity") {
       await pool.query("UPDATE admin_security_ip_state SET last_failure_notice_at=CASE WHEN $2 THEN now() ELSE last_failure_notice_at END,last_threshold_notice_at=CASE WHEN $3 THEN now() ELSE last_threshold_notice_at END,last_block_notice_at=CASE WHEN $4 THEN now() ELSE last_block_notice_at END,last_suspicious_notice_at=CASE WHEN $5 THEN now() ELSE last_suspicious_notice_at END WHERE ip_key=$1", [key,notifyFailure,notifyThreshold,notifyBlock,notifySuspicious]);
     }
     const shouldNotify = notifyNewIp || notifyFailure || notifyThreshold || notifyBlock || notifySuspicious || ["login_success","mfa_success"].includes(eventType);
@@ -130,8 +130,12 @@ export async function recordAdminSecurityEvent(req, eventType, status, options =
         const fresh = await pool.query("SELECT * FROM admin_security_events WHERE id=$1", [row.id]);
         if (fresh.rows[0]) notificationRow = fresh.rows[0];
       } catch {}
+      if(eventType==="mfa_success" && notificationRow.country && row.admin_id) {
+        const prev=await pool.query("SELECT 1 FROM admin_security_events WHERE admin_id=$1 AND id<$2 AND country=$3 AND event_type='mfa_success' LIMIT 1",[row.admin_id,row.id,notificationRow.country]);
+        if(!prev.rowCount) await sendTelegram({text:"Digione · Yeni ölkədən admin girişi\n"+notificationRow.country+" · "+ip});
+      }
       await deliverEvent(notificationRow);
-    })();
+    })().catch(()=>console.error("Security delivery unavailable"));
     return { ip, ipKey: key, failures, lockedUntil: ipState.locked_until, row };
   } catch {
     return { ip: "Naməlum", failures: options.failures || 0, lockedUntil: null };

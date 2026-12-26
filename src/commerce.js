@@ -17,7 +17,7 @@ import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js"
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
-import { epointAvailable } from "./epoint.js";
+import { epointAvailable, epointWidgetAvailable } from "./epoint.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
   if (!Number.isSafeInteger(n) || n < 0 || n > 100000000)
@@ -82,7 +82,7 @@ export async function adjustBonus(client, customerId, amount, reason, actor) {
     fail(422, "Bonus miqdarı və ən azı 5 simvolluq səbəb tələb olunur.");
   if (
     !(
-      await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE", [
+      await client.query("SELECT id FROM customers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", [
         customerId,
       ])
     ).rowCount
@@ -374,6 +374,10 @@ export async function quoteOrder(
     const walletBalanceCents = await walletAmount(customer.id, client);
     const paymentMethods = sandboxAvailable ? [{id:"sandbox",name:"Test ödənişi · simulyasiya"}]
       : settings.maintenance ? [] : paymentOptions(q.total,walletBalanceCents);
+    if (epointWidgetAvailable() && !sandboxAvailable && !settings.maintenance) {
+      const card = paymentMethods.find(m => m.id === "epoint");
+      paymentMethods.push({...card, id:"epoint_widget", name:"Apple Pay / Google Pay"});
+    }
     const method = paymentMethods.find(m=>m.id===input.paymentMethod) ||
       paymentMethods.find(m=>m.available!==false) || paymentMethods[0];
     return {
@@ -390,7 +394,7 @@ export async function quoteOrder(
       bonusSpent: q.spent,
       familyBonusSpent: q.family.spend,
       familyBonusCap: q.family.cap,
-      ...pricePayment(q.total,method?.id),
+      ...pricePayment(q.total,method?.id === "epoint_widget" ? "epoint" : method?.id),
       currency: "AZN",
       walletBalanceCents,
       paymentMethods,
@@ -567,10 +571,6 @@ export async function createOrder(customer, input) {
       "INSERT INTO order_history(order_id,status,note) VALUES($1,'pending','Müştəri tərəfindən yaradıldı')",
       [order.id],
     );
-    await notification(client, {
-      title: "Yeni sifariş",
-      message: `DGN-${order.number} sifarişi ödəniş gözləyir.`,
-    });
     await recordLegal(
       client,
       "checkout",
@@ -887,6 +887,10 @@ export async function confirmPayment(
     reference,
     amount,
   });
+  if (order.status !== "cancelled") await notification(client, {
+    title: order.renewal_subscription_id ? "Abunəlik yenilənməsi" : "Yeni sifariş",
+    message: `DGN-${order.number} sifarişinin ödənişi təsdiqləndi.`,
+  });
   // debitWallet already records the payment notice, including the new balance.
   if (provider !== "wallet") await notification(client, {
     customerId: order.customer_id,
@@ -1096,7 +1100,7 @@ export async function refundPayment(client, orderId, reference, actor) {
 export async function orderDetails(id, customerId = null) {
   const order = (
     await pool.query(
-      `SELECT o.*,c.name AS customer_name,c.email AS customer_email,c.phone AS customer_phone FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1 ${customerId ? "AND o.customer_id=$2" : ""}`,
+      `SELECT o.*,(SELECT failure_reason FROM epoint_checkouts WHERE order_id=o.id) AS failure_reason,c.name AS customer_name,c.email AS customer_email,c.phone AS customer_phone FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1 ${customerId ? "AND o.customer_id=$2" : ""}`,
       [id, ...(customerId ? [customerId] : [])],
     )
   ).rows[0];

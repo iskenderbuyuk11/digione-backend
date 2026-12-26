@@ -76,7 +76,7 @@ export async function aiContext(conversationId) {
       ),
       balance(row.customer_id),
       pool.query(
-        "SELECT number,status,payment_status,total_cents,currency,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 8",
+        "SELECT number,status,payment_status,total_cents,currency,created_at FROM confirmed_orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 8",
         [row.customer_id],
       ),
     ]);

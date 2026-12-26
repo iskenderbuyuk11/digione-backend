@@ -53,9 +53,11 @@ test(
     const requests = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
       const data = options.body.get("data");
-      assert.equal(url, "https://epoint.az/api/1/request");
+      const widget = url === "https://epoint.az/api/1/token/widget";
+      if (!widget) assert.equal(url, "https://epoint.az/api/1/request");
       assert.equal(options.body.get("signature"), sign(data));
       requests.push(JSON.parse(Buffer.from(data, "base64")));
+      if (widget) return Response.json({status:"success", widget_url:"https://epoint.az/api/1/token/widget/example"});
       return Response.json({
         status: "success",
         transaction: "te_" + requests.length,
@@ -117,18 +119,18 @@ test(
       const quote = async () =>
         (await post("customer/checkout/quote", { items }).expect(200)).body;
       assert.equal(
-        (await quote()).paymentMethods.some((m) => m.id === "epoint"),
+        (await quote()).paymentMethods.some((m) => m.id === "epoint" && m.available),
         false,
       );
       config.epointEnabled = true;
       assert.equal(
-        (await quote()).paymentMethods.some((m) => m.id === "epoint"),
+        (await quote()).paymentMethods.some((m) => m.id === "epoint" && m.available),
         true,
       );
       const payload = () => ({
         items,
         paymentMethod: "epoint",
-        expectedTotalCents: 1045,
+        expectedTotalCents: 1066,
         idempotencyKey: randomUUID(),
       });
       await post("customer/orders", {
@@ -143,7 +145,7 @@ test(
       assert.equal(a.redirectUrl, "https://bank.example.test/pay/1");
       assert.equal(a.redirectUrl, b.redirectUrl);
       assert.equal(requests.length, 1);
-      assert.equal(requests[0].amount, 10.45);
+      assert.equal(requests[0].amount, 10.66);
       assert.equal(requests[0].order_id, a.order.id);
       const returnUrl = new URL("/checkout?order=" + a.order.id, config.origin)
         .href;
@@ -160,7 +162,7 @@ test(
         status: "success",
         order_id: a.order.id,
         transaction: "te_1",
-        amount: "10.45",
+        amount: "10.66",
         operation_code: "100",
       };
       await send({ ...callback(success), signature: "bad" }).expect(401);
@@ -173,7 +175,16 @@ test(
       ])
         await send(callback({ ...success, ...wrong })).expect(422);
       assert.equal((await details(a.order.id)).payment_status, "unpaid");
-      const second = await create(payload());
+      config.epointWidgetEnabled = true;
+      const widgetMethod = (await quote()).paymentMethods.find(m => m.id === "epoint_widget");
+      assert.equal(widgetMethod.totalCents, 1066);
+      const widgetOrder = {...payload(), paymentMethod: widgetMethod.id};
+      const second = await create(widgetOrder);
+      assert.equal((await create(widgetOrder)).order.id, second.order.id);
+      assert.equal(requests.length, 2);
+      assert.deepEqual(requests[1], {public_key:"test-merchant", order_id:second.order.id, amount:10.66, description:"DIGIONE DGN-" + second.order.number});
+      assert.equal((await details(second.order.id)).widgetUrl, "https://epoint.az/api/1/token/widget/example");
+      await send(callback({...success, order_id:second.order.id, amount:1})).expect(422);
       config.epointEnabled = false;
       await Promise.all([
         send(callback(success)).expect(200),
@@ -208,6 +219,15 @@ test(
         ).rows.map((r) => r.state),
         ["available", "delivered"],
       );
+      config.epointEnabled = true;
+      const third = await create({...widgetOrder, idempotencyKey:randomUUID()});
+      const widgetSuccess = callback({...success, order_id:third.order.id, transaction:"widget_paid"});
+      await Promise.all([send(widgetSuccess).expect(200), send(widgetSuccess).expect(200)]);
+      const receipt = await details(third.order.id);
+      assert.equal(receipt.status, "completed");
+      assert.equal(receipt.codes.length, 1);
+      assert.equal(receipt.widgetUrl, undefined);
+      await send(callback({...success, order_id:third.order.id, transaction:"wrong"})).expect(422);
     } finally {
       await pool.end();
     }

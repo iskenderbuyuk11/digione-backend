@@ -6,7 +6,7 @@ import postcss from "postcss";
 
 const read = path => fs.readFile(new URL("../../frontend/"+path, import.meta.url),"utf8");
 const window = {DigioneShop:{products:[],getCart(){return{}},setCart(){},formatPrice:cents=>(cents/100).toFixed(2)+" ₼"}};
-vm.runInNewContext(await read("assets/js/cart.js"),{window,location:{pathname:"/checkout"}});
+vm.runInNewContext(await read("assets/js/cart.js"),{window,document:{addEventListener(){}},location:{pathname:"/checkout"}});
 vm.runInNewContext(await read("assets/js/checkout-result.js"),{window});
 const {paymentCards}=window.DigioneCart, ui=window.DigioneCheckoutResult;
 const order={id:"qa-order",number:123,created_at:"2026-12-21T12:00:00Z",payment_status:"paid",status:"completed",payment_method:"wallet",total_cents:850,items:[{name:"QA <script>",quantity:1,unit_cents:1000}],history:[{status:"completed",created_at:"2026-12-21T12:00:00Z"}],codes:[{productId:"qa",code:"TEST-ONLY"}]};

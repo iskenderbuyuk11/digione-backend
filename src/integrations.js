@@ -1,3 +1,4 @@
+import {after} from "./admin-center.js";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import fs from "node:fs/promises";
@@ -40,6 +41,7 @@ integrations.post(
   async (req, res) => {
     if (req.admin.role_id !== "super_admin")
       fail(403, "Məxfi inteqrasiyaları yalnız Super Admin dəyişə bilər.");
+    after(req,res,"İnteqrasiya ayarları dəyişdirildi",req.admin,true);
     await requireOwnPassword(req, req.body.currentPassword);
     if (req.admin.mfa_enabled)
       await transaction(async (client) => {

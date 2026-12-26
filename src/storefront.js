@@ -44,6 +44,7 @@ import { loyaltyFor, loyaltyProgress } from "./loyalty.js";
 import { extensionPolicy } from "./commerce-extensions.js";
 import {activeOffers,offerPrice} from "./upsell.js";
 import { googleReady } from "./google-auth.js";
+import { epointWidgetAvailable } from "./epoint.js";
 import { startEpoint } from "./epoint-orders.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -664,7 +665,7 @@ store.get("/customer/summary", customerOnly, async (req, res) => {
   const customer = req.customer;
   const orders = (
     await pool.query(
-      "SELECT id,number,status,payment_status,payment_method,total_cents,currency,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+      "SELECT id,number,status,payment_status,payment_method,total_cents,currency,created_at FROM confirmed_orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
       [customer.id],
     )
   ).rows;
@@ -687,7 +688,7 @@ store.get("/customer/summary", customerOnly, async (req, res) => {
     stats: {
       orderCount: Number(
         (
-          await pool.query("SELECT count(*) FROM orders WHERE customer_id=$1", [
+          await pool.query("SELECT count(*) FROM confirmed_orders WHERE customer_id=$1", [
             customer.id,
           ])
         ).rows[0].count,
@@ -922,6 +923,7 @@ store.get("/customer/orders/:id/receipt.pdf", customerOnly, async (req, res) => 
 });
 store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
   const o = await orderDetails(req.params.id, req.customer.id);
+  if (!o.paid_at || !["paid","refunded"].includes(o.payment_status)) fail(409,"Ödəniş hələ təsdiqlənməyib.");
   const esc = (v) =>
     String(v ?? "").replace(
       /[&<>"']/g,
@@ -982,9 +984,13 @@ store.get("/customer/orders/:id/receipt", customerOnly, async (req, res) => {
     .send(html);
 });
 store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
-  let order = await createOrder(req.customer, req.body);
+  const widget = req.body?.paymentMethod === "epoint_widget";
+  if (widget && (!epointWidgetAvailable() || req.body.renewalSubscriptionId))
+    fail(422, "Bu sifariş üçün Apple Pay və Google Pay əlçatan deyil.");
+  const input = widget ? {...req.body, paymentMethod:"epoint"} : req.body;
+  let order = await createOrder(req.customer, input);
   if (order.payment_method === "epoint") {
-    const result = await startEpoint(order.id);
+    const result = await startEpoint(order.id, widget);
     changed();
     return res.status(201).json(result);
   }
@@ -1000,9 +1006,15 @@ store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
   changed();
   res.status(201).json({ order });
 });
-store.get("/customer/orders/:id", customerOnly, async (req, res) =>
-  res.json(await orderDetails(req.params.id, req.customer.id)),
-);
+store.get("/customer/orders/:id", customerOnly, async (req, res) => {
+  const order = await orderDetails(req.params.id, req.customer.id);
+  if (order.payment_method === "epoint") {
+    const {rows} = await pool.query("SELECT redirect_url FROM epoint_checkouts WHERE order_id=$1 AND is_widget", [order.id]);
+    order.epointWidget = rows.length > 0;
+    if (order.payment_status === "unpaid" && order.status === "pending" && rows[0]?.redirect_url) order.widgetUrl = rows[0].redirect_url;
+  }
+  res.set("Cache-Control","no-store").json(order);
+});
 async function validCart(items, client) {
   if (!Array.isArray(items) || items.length > 100)
     fail(422, "Səbət məlumatı yanlışdır.");

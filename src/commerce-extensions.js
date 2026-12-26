@@ -597,7 +597,7 @@ customerExtensions.get("/gifts", async (req, res) => {
     await pool.query(
       `SELECT g.id,g.order_id,g.sender_id,g.recipient_id,g.mode,g.anonymous,g.message,g.status,g.claimed_at,g.created_at,g.ready_at,g.token_ciphertext,o.number,o.total_cents,c.name AS sender_name,
     (SELECT jsonb_agg(jsonb_build_object('name',i.name,'quantity',i.quantity)) FROM order_items i WHERE i.order_id=g.order_id) AS items
-    FROM order_gifts g JOIN orders o ON o.id=g.order_id JOIN customers c ON c.id=g.sender_id WHERE (g.sender_id=$1 OR (g.recipient_id=$1 AND g.status<>'pending')) AND ($2='all' OR ($2='sent' AND g.sender_id=$1) OR ($2='received' AND g.recipient_id=$1) OR g.status=$2) ORDER BY g.created_at DESC,g.id DESC LIMIT 51 OFFSET $3`,
+    FROM order_gifts g JOIN confirmed_orders o ON o.id=g.order_id JOIN customers c ON c.id=g.sender_id WHERE (g.sender_id=$1 OR (g.recipient_id=$1 AND g.status<>'pending')) AND ($2='all' OR ($2='sent' AND g.sender_id=$1) OR ($2='received' AND g.recipient_id=$1) OR g.status=$2) ORDER BY g.created_at DESC,g.id DESC LIMIT 51 OFFSET $3`,
       [id, filter, (page - 1) * 50],
     )
   ).rows;

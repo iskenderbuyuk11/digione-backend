@@ -126,7 +126,7 @@ function source(module, query, admin) {
           ...prices,
           id,
         ],
-        sql: `SELECT o.id,'DGN-'||o.number number,o.status,o.created_at,c.name,c.email,c.public_id,${items},o.payment_status,o.payment_method,o.subtotal_cents,o.discount_cents,o.bonus_spent,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${where}`,
+        sql: `SELECT o.id,'DGN-'||o.number number,o.status,o.created_at,c.name,c.email,c.public_id,${items},o.payment_status,o.payment_method,o.subtotal_cents,o.discount_cents,o.bonus_spent,o.total_cents FROM confirmed_orders o JOIN customers c ON c.id=o.customer_id WHERE ${where}`,
         values,
         order: (sort.get(query.sort) || "o.created_at DESC") + ",o.id",
       };
@@ -164,7 +164,7 @@ function source(module, query, admin) {
           created,
           id,
         ],
-        sql: `SELECT c.id,c.public_id,c.name,c.email,c.phone,c.active,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) wallet FROM customers c WHERE (c.name ILIKE $1 OR c.email ILIKE $1 OR c.public_id::text ILIKE $1)`,
+        sql: `SELECT c.id,c.public_id,c.name,c.email,c.phone,c.active,c.created_at,(SELECT count(*) FROM confirmed_orders o WHERE o.customer_id=c.id) order_count,(SELECT coalesce(sum(o.total_cents),0) FROM confirmed_orders o WHERE o.customer_id=c.id AND o.payment_status='paid') spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) wallet FROM current_customers c WHERE (c.name ILIKE $1 OR c.email ILIKE $1 OR c.public_id::text ILIKE $1)`,
         values: [q],
         order: "c.created_at DESC,c.id",
       };
@@ -189,7 +189,7 @@ function source(module, query, admin) {
           ["claimed_at", "Qəbul edilib", "date"],
           id,
         ],
-        sql: `SELECT g.id,'DGN-'||o.number number,g.created_at,g.status,CASE WHEN g.mode='account' THEN 'Hesab' ELSE 'Keçid' END "mode",s.name sender,s.public_id sender_id,s.email sender_email,r.name recipient,r.public_id recipient_id,r.email recipient_email,${items},o.total_cents,g.ready_at,g.claimed_at FROM order_gifts g JOIN orders o ON o.id=g.order_id JOIN customers s ON s.id=g.sender_id LEFT JOIN customers r ON r.id=g.recipient_id WHERE ${where}`,
+        sql: `SELECT g.id,'DGN-'||o.number number,g.created_at,g.status,CASE WHEN g.mode='account' THEN 'Hesab' ELSE 'Keçid' END "mode",s.name sender,s.public_id sender_id,s.email sender_email,r.name recipient,r.public_id recipient_id,r.email recipient_email,${items},o.total_cents,g.ready_at,g.claimed_at FROM order_gifts g JOIN confirmed_orders o ON o.id=g.order_id JOIN customers s ON s.id=g.sender_id LEFT JOIN customers r ON r.id=g.recipient_id WHERE ${where}`,
         values,
         order: "g.created_at DESC,g.id",
       };

@@ -43,6 +43,7 @@ export const config = {
   inventoryKey: process.env.INVENTORY_KEY,
   setupToken: process.env.SETUP_TOKEN,
   webhookSecret: process.env.PAYMENT_WEBHOOK_SECRET || "",
+  epointWidgetEnabled: process.env.EPOINT_WIDGET_ENABLED === "true",
   epointEnabled: process.env.EPOINT_ENABLED === "true",
   epointPublicKey: (process.env.EPOINT_PUBLIC_KEY || "").trim(),
   epointPrivateKey: (process.env.EPOINT_PRIVATE_KEY || "").trim(),

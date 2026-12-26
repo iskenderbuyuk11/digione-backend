@@ -559,7 +559,7 @@ export const modules = [
   ),
   definition(
     "security-history",
-    "Təhlükəsizlik və giriş tarixçəsi",
+    "Təhlükəsizlik mərkəzi",
     "shield-alert",
     "Sistem",
     { special: true, readonly: true, superOnly: true },

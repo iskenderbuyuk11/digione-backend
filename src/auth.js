@@ -1,3 +1,4 @@
+import {attachDevice,confirmDevice,knownDevice,after} from "./admin-center.js";
 import { confirmRegistrationNewsletter } from "./newsletter.js";
 import { recordLegal, pendingLegal } from "./legal-core.js";
 import { attributeReferral } from "./reward-program.js";
@@ -76,6 +77,7 @@ auth.use("/admin", (req, res, next) => {
 auth.get("/admin/session", async (req, res) =>
   res.json({
     admin: req.admin || null,
+    serverTime: Date.now(),
     mfaEnrollmentRequired: adminMfaState(req.admin) === "enroll",
     mfaLoginRequired: adminMfaState(req.admin) === "login",
     modules:
@@ -162,9 +164,10 @@ auth.post("/admin/login", limit, async (req, res) => {
       "INSERT INTO auth_challenges(token_hash,admin_id,expires_at) VALUES($1,$2,now()+interval '5 minutes')",
       [adminTokenHash(req, challenge), admin.id],
     );
-    return res.json({ mfaRequired: true, challenge });
+    return res.json({ mfaRequired: true, challenge, newDevice: !(await knownDevice(req,admin.id)) });
   }
   await transaction(async (client) => {
+    await attachDevice(req,res,client,admin,true);
     await createSession(client, res, "admin", admin.id);
     await audit(client, admin, "login", "authentication", admin.id);
   });
@@ -207,9 +210,11 @@ auth.post("/admin/mfa-login", limit, async (req, res) => {
     if (
       admin?.support_only ||
       !admin?.mfa_secret ||
+      !(await confirmDevice(req,client,admin)) ||
       !(await confirmMfa(client, admin, req.body.code))
     )
       return;
+    if (!(await attachDevice(req,res,client,admin))) return;
     await client.query("DELETE FROM auth_challenges WHERE admin_id=$1", [
       admin.id,
     ]);
@@ -221,7 +226,7 @@ auth.post("/admin/mfa-login", limit, async (req, res) => {
   if (!accepted) {
     const guard = await registerAdminFailure(req, "mfa_failed");
     if (guard.failures >= 5) await recordAdminSecurityEvent(req, "login_blocked", "blocked", { failures: guard.failures });
-    fail(401, "Təsdiq kodu yanlışdır və ya müddəti bitib.");
+    fail(401, "Şifrəni və təsdiq kodunu yoxlayın. Yeni kodla təkrar cəhd edin.");
   }
   await clearAdminFailures(req);
   await recordAdminSecurityEvent(req, "mfa_success", "success", { adminId: authenticatedAdminId, notify: true });
@@ -302,6 +307,7 @@ auth.post("/admin/password", adminOnly, limit, async (req, res) => {
   if (!passwordValid(req.body.password))
     fail(422, "Yeni şifrə 14–128 simvol olmalıdır.");
   const value = await passwordHash(req.body.password);
+  after(req,res,"Admin şifrəsi dəyişdirildi");
   await transaction(async (client) => {
     await client.query(
       "UPDATE administrators SET password_hash=$2,updated_at=now() WHERE id=$1",
@@ -311,6 +317,8 @@ auth.post("/admin/password", adminOnly, limit, async (req, res) => {
       "DELETE FROM sessions WHERE admin_id=$1 AND token_hash<>$2",
       [req.admin.id, adminTokenHash(req, req.cookies[adminSessionCookie(req)])],
     );
+    await client.query("UPDATE admin_devices SET trusted_until=NULL WHERE admin_id=$1",[req.admin.id]);
+    await client.query("DELETE FROM auth_challenges WHERE admin_id=$1",[req.admin.id]);
     await audit(
       client,
       req.admin,

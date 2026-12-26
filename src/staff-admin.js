@@ -102,9 +102,9 @@ staffAdmin.get("/staff", async (req, res) => {
       ...member,
       canUpdate: member.support_only
         ? support
-        : manageable && can(req.admin, "administrators", "update"),
+        : manageable && (member.role_id !== "super_admin" || member.id === req.admin.id) && can(req.admin, "administrators", "update"),
       canDelete:
-        member.id !== req.admin.id &&
+        member.id !== req.admin.id && member.role_id !== "super_admin" &&
         (member.support_only
           ? support
           : manageable && can(req.admin, "administrators", "delete")),
@@ -204,6 +204,7 @@ async function keepSuperAdmin(client, target) {
 }
 
 async function revokeAccess(client, id) {
+  await client.query("UPDATE admin_devices SET trusted_until=NULL WHERE admin_id=$1",[id]);
   await client.query("DELETE FROM sessions WHERE admin_id=$1", [id]);
   await client.query("DELETE FROM auth_challenges WHERE admin_id=$1", [id]);
   await client.query("DELETE FROM support_sessions WHERE admin_id=$1", [id]);
@@ -223,6 +224,8 @@ staffAdmin.patch(
     await transaction(async (client) => {
       const actor = await lockStaffActor(client, req, "update");
       const target = await lockTarget(client, actor, req.params.id);
+      if (target.role_id === "super_admin" && target.id !== actor.id)
+        fail(403, "Başqa Super Admin hesabını dəyişmək olmaz.");
       const role = v.role_id ?? target.role_id;
       const active = v.active ?? target.active;
       const email = v.email ?? target.email;
@@ -263,6 +266,7 @@ staffAdmin.delete(
       const actor = await lockStaffActor(client, req, "delete");
       const target = await lockTarget(client, actor, req.params.id);
       if (target.id === actor.id) fail(409, "Öz hesabınızı silə bilməzsiniz.");
+      if (target.role_id === "super_admin") fail(403, "Super Admin hesabı silinə bilməz.");
       await keepSuperAdmin(client, target);
       await client.query(
         "UPDATE administrators SET active=false,deleted_at=now(),updated_at=now() WHERE id=$1",

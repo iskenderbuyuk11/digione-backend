@@ -1,3 +1,4 @@
+import {center,stepUp} from "./admin-center.js";
 import { subscriptionAdmin } from "./product-subscriptions.js";
 import { mailAdmin } from "./mail-admin.js";
 import { extensionsAdmin } from "./extensions-admin.js";
@@ -62,6 +63,8 @@ admin.use((req, res, next) =>
     : res.status(401).json({ error: "Administrator hesabına daxil olun." }),
 );
 admin.use(adminMfaGuard);
+admin.use(stepUp);
+admin.use("/security-center",center);
 admin.use("/export", adminExports);
 admin.use("/orders", orderWorkspace);
 admin.use("/catalog-workspace", catalogWorkspace);
@@ -165,7 +168,7 @@ admin.get("/search", async (req, res) => {
   const items = rows;
   if (can(req.admin, "orders")) {
     const orders = await pool.query(
-      "SELECT o.id,o.number,c.name FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE ('DGN-'||o.number::text) ILIKE $1 OR o.id::text ILIKE $1 OR c.public_id::text ILIKE $1 OR c.id::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY o.created_at DESC LIMIT 6",
+      "SELECT o.id,o.number,c.name FROM confirmed_orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE ('DGN-'||o.number::text) ILIKE $1 OR o.id::text ILIKE $1 OR c.public_id::text ILIKE $1 OR c.id::text ILIKE $1 OR c.name ILIKE $1 OR c.email ILIKE $1 ORDER BY o.created_at DESC LIMIT 6",
       ["%" + q + "%"],
     );
     items.push(
@@ -179,7 +182,7 @@ admin.get("/search", async (req, res) => {
   }
   if (can(req.admin, "customers")) {
     const customers = await pool.query(
-      "SELECT id,name,email,public_id FROM customers WHERE name ILIKE $1 OR email ILIKE $1 OR public_id::text ILIKE $1 ORDER BY created_at DESC LIMIT 6",
+      "SELECT id,name,email,public_id FROM current_customers WHERE name ILIKE $1 OR email ILIKE $1 OR public_id::text ILIKE $1 ORDER BY created_at DESC LIMIT 6",
       ["%" + q + "%"],
     );
     items.push(
@@ -237,7 +240,7 @@ async function statistics(req) {
     previousEnd = new Date(+start - 1);
   async function metrics(a, b) {
     const r = await pool.query(
-      `SELECT (SELECT coalesce(sum(CASE WHEN status='paid' THEN amount_cents ELSE -amount_cents END),0) FROM payments WHERE verified_at BETWEEN $1 AND $2) AS revenue,(SELECT count(*) FROM orders WHERE created_at BETWEEN $1 AND $2) AS orders,(SELECT count(*) FROM orders WHERE status='pending' AND created_at BETWEEN $1 AND $2) AS pending,(SELECT count(*) FROM orders WHERE status='completed' AND created_at BETWEEN $1 AND $2) AS completed,(SELECT count(*) FROM orders WHERE status='cancelled' AND created_at BETWEEN $1 AND $2) AS cancelled,(SELECT count(*) FROM customers WHERE created_at BETWEEN $1 AND $2) AS customers,(SELECT count(*) FROM entities WHERE collection='products' AND deleted_at IS NULL AND created_at<=$2) AS products`,
+      `SELECT (SELECT coalesce(sum(CASE WHEN status='paid' THEN amount_cents ELSE -amount_cents END),0) FROM payments WHERE verified_at BETWEEN $1 AND $2) AS revenue,(SELECT count(*) FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2) AS orders,(SELECT count(*) FROM confirmed_orders WHERE status='pending' AND created_at BETWEEN $1 AND $2) AS pending,(SELECT count(*) FROM confirmed_orders WHERE status='completed' AND created_at BETWEEN $1 AND $2) AS completed,(SELECT count(*) FROM confirmed_orders WHERE status='cancelled' AND created_at BETWEEN $1 AND $2) AS cancelled,(SELECT count(*) FROM current_customers WHERE created_at BETWEEN $1 AND $2) AS customers,(SELECT count(*) FROM entities WHERE collection='products' AND deleted_at IS NULL AND created_at<=$2) AS products`,
       [a, b],
     );
     return Object.fromEntries(
@@ -290,12 +293,12 @@ async function statistics(req) {
   ).rows;
   const recent = (
     await pool.query(
-      "SELECT o.id,o.number,o.total_cents,o.status,o.payment_status,o.created_at,c.name FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 5",
+      "SELECT o.id,o.number,o.total_cents,o.status,o.payment_status,o.created_at,c.name FROM confirmed_orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 5",
     )
   ).rows;
   const customers = (
     await pool.query(
-      "SELECT id,name,email,created_at FROM customers ORDER BY created_at DESC LIMIT 5",
+      "SELECT id,name,email,created_at FROM current_customers ORDER BY created_at DESC LIMIT 5",
     )
   ).rows;
   const lowStock = (
@@ -401,6 +404,7 @@ admin.post(
     if ((await getConfig("settings")).notificationsEnabled === false)
       fail(422, "Daxili bildirişlər tənzimləmələrdə söndürülüb.");
     const order = await orderDetails(req.params.id);
+    if (!order.paid_at) fail(409, "Ödəniş hələ təsdiqlənməyib.");
     const message = String(req.body.message || "").trim();
     if (message.length < 5 || message.length > 4000)
       fail(422, "5–4000 simvolluq bildiriş daxil edin.");
@@ -654,7 +658,7 @@ admin.delete(
 admin.get("/customers", requirePermission("customers"), async (req, res) => {
   const { page, limit } = paging(req);
   const rows = await pool.query(
-    "SELECT c.id,c.public_id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) AS wallet_balance_cents,count(*) OVER() AS full_count FROM customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 OR c.public_id::text ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
+    "SELECT c.id,c.public_id,c.name,c.email,c.phone,c.active,c.blocked_reason,c.created_at,(SELECT count(*) FROM confirmed_orders o WHERE o.customer_id=c.id) AS order_count,(SELECT coalesce(sum(o.total_cents),0) FROM confirmed_orders o WHERE o.customer_id=c.id AND o.payment_status='paid') AS spending,(SELECT coalesce(sum(amount),0) FROM bonus_ledger l WHERE l.customer_id=c.id) AS bonus_balance,(SELECT coalesce(sum(amount_cents),0) FROM customer_wallet_ledger l WHERE l.customer_id=c.id) AS wallet_balance_cents,count(*) OVER() AS full_count FROM current_customers c WHERE c.name ILIKE $1 OR c.email ILIKE $1 OR c.public_id::text ILIKE $1 ORDER BY c.created_at DESC LIMIT $2 OFFSET $3",
     [`%${text(req.query.q)}%`, limit, (page - 1) * limit],
   );
   res.json({
@@ -670,7 +674,7 @@ admin.get(
   async (req, res) => {
     const row = (
       await pool.query(
-        "SELECT id,public_id,name,email,phone,active,blocked_reason,created_at FROM customers WHERE id=$1",
+        "SELECT id,public_id,name,email,phone,active,blocked_reason,created_at FROM current_customers WHERE id=$1",
         [req.params.id],
       )
     ).rows[0];
@@ -679,7 +683,7 @@ admin.get(
     if(can(req.admin,"payments","read") || can(req.admin,"payments","update"))row.walletLedger=await walletHistory(row.id,true);
     row.orders = (
       await pool.query(
-        "SELECT id,number,status,payment_status,total_cents,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
+        "SELECT id,number,status,payment_status,total_cents,created_at FROM confirmed_orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 100",
         [row.id],
       )
     ).rows;
@@ -690,6 +694,49 @@ admin.get(
       )
     ).rows;
     res.json(row);
+  },
+);
+admin.delete(
+  "/customers/:id",
+  requirePermission("customers"),
+  requirePermission("customers", "delete"),
+  async (req, res) => {
+    const id = req.params.id;
+    if (!uuid(id)) fail(404, "Müştəri tapılmadı.");
+    await transaction(async (client) => {
+      const customer = (await client.query(
+        "SELECT public_id FROM customers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", [id],
+      )).rows[0];
+      if (!customer) fail(404, "Müştəri tapılmadı.");
+      if (String(req.body?.confirmId || "").trim() !== String(customer.public_id))
+        fail(422, "Təsdiq üçün müştərinin hesab ID-sini daxil edin.");
+      if (await walletAmount(id, client) !== 0)
+        fail(409, "Hesabda vəsait var. Əvvəlcə balansı müştəri ilə hesablaşın.");
+      const flags = (await client.query(
+        `SELECT EXISTS(SELECT 1 FROM orders WHERE customer_id=$1 AND status NOT IN ('completed','failed','cancelled','refunded'))
+          OR EXISTS(SELECT 1 FROM wallet_topups WHERE customer_id=$1 AND status='pending')
+          OR EXISTS(SELECT 1 FROM product_subscriptions WHERE customer_id=$1 AND status='active' AND expires_at>now()) AS pending,
+          EXISTS(SELECT 1 FROM families WHERE owner_id=$1 AND active) AS owner,
+          EXISTS(SELECT 1 FROM streamers WHERE customer_id=$1) AS streamer`, [id],
+      )).rows[0];
+      if (flags.pending) fail(409, "Əvvəlcə açıq sifariş, ödəniş və ya aktiv abunəliyi yekunlaşdırın.");
+      if (flags.owner) fail(409, "Əvvəlcə ailə qrupunun sahibliyini dəyişin və ya qrupu bağlayın.");
+      if (flags.streamer) fail(409, "Əvvəlcə bağlı strimer hesabını ayırın.");
+      for (const table of [
+        "sessions", "customer_google_accounts", "google_pending_links", "customer_password_resets",
+        "customer_email_verifications", "customer_email_verification_requests", "customer_game_accounts",
+        "customer_carts", "customer_favorites", "family_members", "review_likes", "reward_invite_codes",
+      ]) await client.query(`DELETE FROM ${table} WHERE customer_id=$1`, [id]);
+      await client.query(
+        `UPDATE customers SET active=false, deleted_at=now(), password_hash=NULL, email_verified_at=NULL,
+          name='Silinmiş müştəri',first_name=NULL,last_name=NULL,email='deleted-'||id::text||'@account.invalid',
+          phone='',avatar=NULL,avatar_frame='none',last_seen_at=NULL,leaderboard_visible=false,blocked_reason=''
+          WHERE id=$1`, [id],
+      );
+      await client.query("DELETE FROM reward_reconcile_queue WHERE customer_id=$1", [id]);
+      await audit(client, req.admin, "account_deleted", "customers", id, {publicId:customer.public_id});
+    });
+    res.json({ok:true});
   },
 );
 admin.patch(
@@ -705,7 +752,7 @@ admin.patch(
       if (
         !(
           await client.query(
-            "UPDATE customers SET active=$2,blocked_reason=$3 WHERE id=$1",
+            "UPDATE customers SET active=$2,blocked_reason=$3 WHERE id=$1 AND deleted_at IS NULL",
             [
               req.params.id,
               req.body.active,

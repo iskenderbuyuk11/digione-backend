@@ -123,7 +123,7 @@ extensionsAdmin.get("/gifts", async (req, res) => {
        FROM order_items i LEFT JOIN entities p ON p.collection='products' AND p.id=i.product_id WHERE i.order_id=o.id) AS items,
     (SELECT jsonb_agg(jsonb_build_object('status',h.status,'time',h.created_at) ORDER BY h.id)
        FROM order_history h WHERE h.order_id=o.id) AS history, count(*) OVER() AS total_count
-    FROM order_gifts g JOIN orders o ON o.id=g.order_id JOIN customers s ON s.id=g.sender_id
+    FROM order_gifts g JOIN confirmed_orders o ON o.id=g.order_id JOIN customers s ON s.id=g.sender_id
     LEFT JOIN customers r ON r.id=g.recipient_id WHERE ${where} ORDER BY g.created_at DESC,g.id
     LIMIT 25 OFFSET $${values.length + 1}`,
     [...values, (page - 1) * limit],

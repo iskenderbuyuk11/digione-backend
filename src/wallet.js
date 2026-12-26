@@ -16,7 +16,7 @@ export const walletAmount = async (customerId, client = pool) =>
 async function lockCustomer(client, customerId, activeOnly = false) {
   const customer = (
     await client.query(
-      "SELECT id,name,active FROM customers WHERE id=$1 FOR UPDATE",
+      "SELECT id,name,active FROM customers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
       [customerId],
     )
   ).rows[0];

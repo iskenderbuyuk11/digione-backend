@@ -8,6 +8,10 @@ export function epointAvailable() {
   );
 }
 
+export function epointWidgetAvailable() {
+  return config.epointWidgetEnabled && epointAvailable();
+}
+
 // Epoint's wire format uses the raw digest, encoded once as Base64.
 function signature(data) {
   return createHash("sha1")
@@ -19,7 +23,7 @@ function signature(data) {
 
 const referencePattern = /^[a-zA-Z0-9_-]{1,128}$/;
 
-export async function requestEpoint(order, {topup=false}={}) {
+export async function requestEpoint(order, {topup=false, widget=false}={}) {
   if (!epointAvailable() || order.currency !== "AZN")
     fail(503, "Epoint aktiv deyil.");
   const url = new URL(topup ? "/balance" : "/checkout", config.origin);
@@ -34,8 +38,12 @@ export async function requestEpoint(order, {topup=false}={}) {
     success_redirect_url: url.href,
     error_redirect_url: url.href,
   };
-  const data = Buffer.from(JSON.stringify(payload)).toString("base64");
-  const response = await fetch("https://epoint.az/api/1/request", {
+  const widgetPayload = {
+    public_key: payload.public_key, amount: payload.amount,
+    order_id: payload.order_id, description: payload.description,
+  };
+  const data = Buffer.from(JSON.stringify(widget ? widgetPayload : payload)).toString("base64");
+  const response = await fetch(widget ? "https://epoint.az/api/1/token/widget" : "https://epoint.az/api/1/request", {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(7500),
@@ -43,6 +51,13 @@ export async function requestEpoint(order, {topup=false}={}) {
   });
   if (!response.ok) fail(502, "Epoint sorğusu alınmadı.");
   const result = await response.json();
+  if (widget) {
+    const url = new URL(result.widget_url);
+    if (result.status !== "success" || url.origin !== "https://epoint.az" ||
+        url.username || url.password || !url.pathname.startsWith("/api/1/token/widget/"))
+      fail(502, "Epoint ödəniş pəncərəsi yaradıla bilmədi.");
+    return { reference: null, redirect: url.href };
+  }
   if (
     result.status !== "success" ||
     typeof result.transaction !== "string" ||
@@ -53,6 +68,25 @@ export async function requestEpoint(order, {topup=false}={}) {
   if (bank.protocol !== "https:" || bank.username || bank.password)
     fail(502, "Bankın ödəniş ünvanı etibarsızdır.");
   return { reference: result.transaction, redirect: bank.href };
+}
+
+// Only expose known explanations or a short response code, never raw bank messages.
+function declineReason({message, code}) {
+  const text = typeof message === "string" ? message.slice(0, 512) : "";
+  const reasons = [
+    [/insufficient (funds|balance)|not enough (funds|money)|kifayət qədər vəsait yoxdur|vəsait çatışmır|недостаточно средств/i, "Kartda ödəniş üçün kifayət qədər vəsait yoxdur."],
+    [/expired card|card (has )?expired|kartın (istifadə )?müddəti bitib|ист[её]к срок действия/i, "Kartın istifadə müddəti bitib."],
+    [/cancelled by (the )?(user|customer|cardholder)|user cancel|müştəri tərəfindən ləğv|istifadəçi tərəfindən ləğv/i, "Ödəniş istifadəçi tərəfindən ləğv edilib."],
+    [/exceed(s|ed)?.{0,32}limit|limit exceeded|limit(i)? aşılıb/i, "Kart üzrə əməliyyat limiti aşılıb."],
+    [/authentication failed|3d[- ]?s(ecure)?.{0,25}(fail|error)|autentifikasiya uğursuz/i, "Bankın təhlükəsizlik yoxlaması uğurla tamamlanmayıb."],
+    [/incorrect (cvc|cvv)|invalid (cvc|cvv)/i, "Kartın təhlükəsizlik kodu düzgün daxil edilməyib."],
+    [/timed? out|timeout|vaxtı bitib/i, "Əməliyyat üçün ayrılan vaxt bitib."],
+    [/declined by (the )?(issuer|bank)|do not hono[u]?r|bank tərəfindən rədd/i, "Kartı verən bank ödənişi qəbul etməyib."],
+  ];
+  const reason = reasons.find(([pattern]) => pattern.test(text))?.[1];
+  if (reason) return reason;
+  const bankCode = /^(?!0+$)\d{1,6}$/.test(String(code)) ? ` Bankın cavab kodu ${code}.` : "";
+  return "Bank imtinanın konkret səbəbini bildirməyib." + bankCode;
 }
 
 export function readEpointResult(body) {
@@ -97,5 +131,6 @@ export function readEpointResult(body) {
     reference: value.transaction,
     amount: cents,
     success: value.status === "success",
+    failureReason: value.status === "success" ? null : declineReason(value),
   };
 }

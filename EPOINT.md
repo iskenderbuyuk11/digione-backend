@@ -21,3 +21,10 @@ Epoint [imzalı nəticəni](https://developer.epoint.az/az/callbacks) serverə P
 4. Canlı mühitdə aktivləşdirməzdən əvvəl bankdan qayıdışı, bildirişin serverə çatmasını və sifarişin bir dəfə icra edilməsini yoxlayın. Yeni Epoint ödənişlərini dayandırmaq üçün `EPOINT_ENABLED=false` təyin edib xidməti yenidən başladın. Başlanmış əməliyyatların nəticələri gələnədək açarları saxlayın.
 
 Bu dəyişiklik səbətdəki sifarişlərə aiddir. DIGIONE balansının artırılması və abunəlik yenilənməsi əvvəlki qaydada işləyir.
+
+## Apple Pay və Google Pay ilə səbət ödənişi
+
+1. Epoint dəstəyindən hər iki üsulu tacir hesabınızda aktivləşdirməyi və Apple Pay üçün `digione.az` domeninin doğrulama təlimatını istəyin. [Apple Pay tələbləri](https://developer.epoint.az/az/token-payment/apple-pay) · [Google Pay tələbləri](https://developer.epoint.az/az/token-payment/google-pay)
+2. Backend və frontend yeniləmələrini yerləşdirin, backend qovluğunda `npm run migrate` işlədin. `061_epoint_widget.sql` widget əməliyyatının identifikatorunu imzalı nəticə gələndə saxlamağa imkan verir.
+3. Tacir hesabı və domen hazır olanda backend mühitində `EPOINT_ENABLED=true` və `EPOINT_WIDGET_ENABLED=true` təyin edib xidməti yenidən başladın. Widget mövcud Epoint açarlarını, nəticə ünvanını və kartla ödəniş üçün hesablanan yekun məbləği istifadə edir.
+4. Uyğun cihazlarda səbətdə **Apple Pay / Google Pay** seçərək hər iki cüzdanı ayrı-ayrılıqda sınayın. Bank təsdiqindən sonra sifariş statusunu, Epoint kabinetindəki məbləği və çatdırılmanı müqayisə edin. [Widget sənədi](https://developer.epoint.az/az/token-payment/widget)

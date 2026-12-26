@@ -91,14 +91,14 @@ async function series(start, end, unit) {
          count(*) AS orders,
          count(*) FILTER (WHERE status='completed') AS completed,
          count(*) FILTER (WHERE status='cancelled') AS cancelled
-       FROM orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1
+       FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1
      ), paid AS (
        SELECT date_trunc($3::text, paid_at AT TIME ZONE '${TZ}') AS bucket,
          count(*) AS paid_orders, sum(subtotal_cents) AS turnover
        FROM orders WHERE payment_status='paid' AND paid_at BETWEEN $1 AND $2 GROUP BY 1
      ), cus AS (
        SELECT date_trunc($3::text, created_at AT TIME ZONE '${TZ}') AS bucket, count(*) AS customers
-       FROM customers WHERE created_at BETWEEN $1 AND $2 GROUP BY 1
+       FROM current_customers WHERE created_at BETWEEN $1 AND $2 GROUP BY 1
      )
      SELECT to_char(b.bucket, 'YYYY-MM-DD"T"HH24:MI:SS') AS bucket,
        coalesce(pay.captured,0)::bigint AS captured,
@@ -146,9 +146,9 @@ async function totals(start, end) {
            WHERE o.payment_status='paid' AND o.paid_at BETWEEN $1 AND $2)::bigint AS costs,
         (SELECT count(*) FROM order_items i JOIN orders o ON o.id=i.order_id
            WHERE o.payment_status='paid' AND o.paid_at BETWEEN $1 AND $2 AND NOT i.cost_recorded)::int AS missing_costs,
-        (SELECT count(*) FROM orders WHERE created_at BETWEEN $1 AND $2)::int AS orders,
-        (SELECT count(*) FROM customers WHERE created_at BETWEEN $1 AND $2)::int AS new_customers,
-        (SELECT count(*) FROM customers WHERE last_seen_at BETWEEN $1 AND $2)::int AS active_customers,
+        (SELECT count(*) FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2)::int AS orders,
+        (SELECT count(*) FROM current_customers WHERE created_at BETWEEN $1 AND $2)::int AS new_customers,
+        (SELECT count(*) FROM current_customers WHERE last_seen_at BETWEEN $1 AND $2)::int AS active_customers,
         (SELECT count(DISTINCT customer_id) FROM orders WHERE payment_status='paid' AND paid_at BETWEEN $1 AND $2)::int AS buyers`,
       [start, end],
     )
@@ -250,10 +250,10 @@ export async function insights(req) {
     series(start, end, unit),
     series(prevStart, prevEnd, unit),
     periodRevenue(ctx),
-    pool.query("SELECT status,count(*)::int AS count FROM orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1", [start, end]),
-    pool.query("SELECT status,count(*)::int AS count FROM orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1", [prevStart, prevEnd]),
+    pool.query("SELECT status,count(*)::int AS count FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1", [start, end]),
+    pool.query("SELECT status,count(*)::int AS count FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1", [prevStart, prevEnd]),
     pool.query(
-      "SELECT payment_status AS status,count(*)::int AS count,coalesce(sum(total_cents),0)::bigint AS amount FROM orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1",
+      "SELECT payment_status AS status,count(*)::int AS count,coalesce(sum(total_cents),0)::bigint AS amount FROM confirmed_orders WHERE created_at BETWEEN $1 AND $2 GROUP BY 1",
       [start, end],
     ),
     pool.query(
@@ -296,14 +296,14 @@ export async function insights(req) {
            AND (e.data->>'active')::boolean IS NOT FALSE) s`,
     ),
     pool.query(
-      `SELECT (SELECT count(*) FROM customers)::int AS total,
-         (SELECT count(*) FROM customers WHERE active)::int AS active_accounts,
+      `SELECT (SELECT count(*) FROM current_customers)::int AS total,
+         (SELECT count(*) FROM current_customers WHERE active)::int AS active_accounts,
          count(*) FILTER (WHERE c>=1)::int AS buyers,
          count(*) FILTER (WHERE c>=2)::int AS repeat_buyers
        FROM (SELECT customer_id,count(*) AS c FROM orders WHERE payment_status='paid' GROUP BY 1) x`,
     ),
-    pool.query("SELECT count(*)::int AS v FROM customers WHERE created_at<$1", [start]),
-    pool.query("SELECT count(*)::int AS v FROM orders WHERE created_at>=$1", [midnight]),
+    pool.query("SELECT count(*)::int AS v FROM current_customers WHERE created_at<$1", [start]),
+    pool.query("SELECT count(*)::int AS v FROM confirmed_orders WHERE created_at>=$1", [midnight]),
   ]);
 
   const statuses = Object.fromEntries(statusRows.rows.map((r) => [r.status, r.count]));

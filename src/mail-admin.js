@@ -476,7 +476,7 @@ for (const action of ["count", "send"])
         if (v.category !== "service" || rows.length !== 1 || !rows[0].id)
           fail(422, "Sifariş üçün bir müştəri və xidmət məktubu seçin.");
         const order = await db.query(
-          "SELECT id FROM orders WHERE customer_id=$1 AND number=$2",
+          "SELECT id FROM confirmed_orders WHERE customer_id=$1 AND number=$2",
           [rows[0].id, v.orderNumber.replace(/^DGN-/i, "")],
         );
         if (!order.rowCount) fail(422, "Sifariş həmin müştəriyə aid deyil.");

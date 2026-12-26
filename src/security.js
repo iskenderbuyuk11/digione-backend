@@ -115,7 +115,10 @@ export async function identities(req, res, next) {
     if (!token || token.length !== 64) continue;
     const query =
       kind === "admin"
-        ? `SELECT a.id,a.name,a.email,a.role_id,a.avatar,s.mfa_verified,(a.mfa_secret IS NOT NULL) AS mfa_enabled,r.name AS role_name,r.permissions FROM sessions s JOIN administrators a ON a.id=s.admin_id JOIN roles r ON r.id=a.role_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active AND NOT a.support_only`
+        ? `SELECT a.id,a.name,a.email,a.role_id,a.avatar,s.mfa_verified,s.panel_id,
+          least(s.expires_at,s.last_activity + (SELECT idle_minutes FROM panel_preferences)*interval '1 minute') AS lock_at,
+          s.expires_at AS session_end,(a.mfa_secret IS NOT NULL) AS mfa_enabled,r.name AS role_name,r.permissions FROM sessions s JOIN administrators a ON a.id=s.admin_id JOIN roles r ON r.id=a.role_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active AND NOT a.support_only
+          AND s.last_activity > now() - (SELECT idle_minutes FROM panel_preferences)*interval '1 minute'`
         : `SELECT c.id,c.name,c.first_name,c.last_name,c.email,c.phone,c.avatar,c.avatar_frame,(c.password_hash IS NOT NULL) AS has_password,c.created_at,c.email_verified_at,c.public_id,c.leaderboard_visible FROM sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=$1 AND s.expires_at>now() AND c.active`;
     const result = await pool.query(query, [kind === "admin" ? adminTokenHash(req, token) : hash(token)]);
     req[kind] = result.rows[0] || null;
@@ -148,6 +151,10 @@ export async function createSession(
   await client.query(
     `INSERT INTO sessions(token_hash,${kind === "admin" ? "admin_id" : "customer_id"},expires_at,mfa_verified) VALUES($1,$2,now()+$3*interval '1 day',$4)`,
     [kind === "admin" ? adminTokenHash(res.req, token) : hash(token), id, days, kind === "admin" && mfaVerified],
+  );
+  if (kind === "admin") await client.query(
+    "UPDATE sessions SET last_activity=now(),panel_id=gen_random_uuid(),device_id=$2 WHERE token_hash=$1",
+    [adminTokenHash(res.req,token),res.req.panelDevice || null],
   );
   const privateAdmin = kind === "admin" && res.req.adminSite;
   res.cookie(kind === "admin" ? adminSessionCookie(res.req) : "dg_customer", token, {

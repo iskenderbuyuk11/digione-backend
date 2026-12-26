@@ -268,7 +268,7 @@ async function orderSummary(client, idOrNumber) {
   if (!isUuid && !/^\d{1,18}$/.test(number)) return null;
   const order = (
     await client.query(
-      `SELECT o.id,o.number,o.created_at,c.public_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
+      `SELECT o.id,o.number,o.created_at,c.public_id,c.name,o.status,o.payment_status,o.payment_method,o.total_cents FROM confirmed_orders o JOIN customers c ON c.id=o.customer_id WHERE ${isUuid ? "o.id=$1" : "o.number=$1"}`,
       [isUuid ? id : number],
     )
   ).rows[0];
@@ -302,6 +302,7 @@ async function renderEvent(row) {
         row.created_at,
       );
     }
+    if (!["paid", "refunded"].includes(p.paymentStatus)) return null;
     const order = await orderSummary(pool, p.orderId);
     return order
       ? orderMessage(order, row.event_type, p, row.created_at)
@@ -362,7 +363,7 @@ export async function drainTelegram(
     }
     if (!content) {
       await pool.query(
-        "UPDATE telegram_outbox SET status='failed',last_error='missing_record' WHERE id=$1",
+        "UPDATE telegram_outbox SET status='skipped',last_error='missing_or_unconfirmed' WHERE id=$1",
         [row.id],
       );
       continue;
@@ -473,7 +474,7 @@ export async function processTelegramUpdate(update, cfg) {
           if (command === "/orders") {
             const rows = (
               await client.query(
-                "SELECT number,status,payment_status,total_cents FROM orders ORDER BY created_at DESC LIMIT 8",
+                "SELECT number,status,payment_status,total_cents FROM confirmed_orders ORDER BY created_at DESC LIMIT 8",
               )
             ).rows;
             reply = ordersMessage(rows);

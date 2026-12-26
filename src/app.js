@@ -104,7 +104,7 @@ export function createApp() {
           ],
           fontSrc: ["'self'"],
           objectSrc: ["'none'"],
-          frameSrc: ["'self'"],
+          frameSrc: ["'self'", "https://epoint.az"],
           frameAncestors: ["'self'"],
           formAction: ["'self'"],
           upgradeInsecureRequests: config.production ? [] : null,

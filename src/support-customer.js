@@ -9,7 +9,7 @@ export async function supportCustomer(id) {
   const [totals, wallet, bonus, orders, payments, spins, walletHistory] =
     await Promise.all([
       pool.query(
-        "SELECT count(*)::int AS count,count(*) FILTER(WHERE status='completed')::int AS completed,count(*) FILTER(WHERE status IN ('pending','payment_confirmed','preparing'))::int AS pending,coalesce(sum(total_cents) FILTER(WHERE payment_status='paid' AND status NOT IN ('cancelled','refunded')),0)::bigint AS spent FROM orders WHERE customer_id=$1",
+        "SELECT count(*)::int AS count,count(*) FILTER(WHERE status='completed')::int AS completed,count(*) FILTER(WHERE status IN ('pending','payment_confirmed','preparing'))::int AS pending,coalesce(sum(total_cents) FILTER(WHERE payment_status='paid' AND status NOT IN ('cancelled','refunded')),0)::bigint AS spent FROM confirmed_orders WHERE customer_id=$1",
         [id],
       ),
       pool.query(
@@ -21,7 +21,7 @@ export async function supportCustomer(id) {
         [id],
       ),
       pool.query(
-        "SELECT id,number,status,payment_status,total_cents,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 12",
+        "SELECT id,number,status,payment_status,total_cents,created_at FROM confirmed_orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 12",
         [id],
       ),
       pool.query(

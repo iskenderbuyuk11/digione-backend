@@ -66,8 +66,10 @@ orderWorkspace.get("/", read, async (req, res) => {
       ["high", "o.total_cents DESC"],
       ["low", "o.total_cents ASC"],
     ]).get(req.query.sort) || "o.created_at DESC";
-  const source =
-    " FROM orders o JOIN customers c ON c.id=o.customer_id WHERE " + where;
+  // Explicit unpaid filter lets staff verify manual transfers outside the sales list.
+  const source = req.query.paymentStatus === "unpaid"
+    ? " FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.payment_method='manual' AND o.status='pending' AND " + where
+    : " FROM confirmed_orders o JOIN customers c ON c.id=o.customer_id WHERE " + where;
   const [rows, summary] = await Promise.all([
     pool.query(
       `SELECT o.id,o.number,o.payment_method,o.payment_status,o.status,o.total_cents,o.created_at,o.customer_id,
@@ -110,7 +112,7 @@ orderWorkspace.post(
       fail(422, "Seçimi və əməliyyatı təsdiqləyin.");
     const count = await transaction(async (client) => {
       const locked = await client.query(
-        "SELECT id,note,status FROM orders WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+        "SELECT id,note,status FROM confirmed_orders WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE",
         [ids],
       );
       if (locked.rowCount !== ids.length)
@@ -134,7 +136,7 @@ orderWorkspace.param("id", (req, res, next, id) => {
 orderWorkspace.get("/:id/receipt.pdf", read, async (req, res) => {
   const { id } = req.params;
   const owner = (
-    await pool.query("SELECT customer_id FROM orders WHERE id=$1", [id])
+    await pool.query("SELECT customer_id FROM confirmed_orders WHERE id=$1", [id])
   ).rows[0];
   if (!owner) fail(404, "Sifariş tapılmadı.");
   const receipt = await receiptData(id, owner.customer_id);
@@ -159,6 +161,7 @@ orderWorkspace.get("/:id/receipt.pdf", read, async (req, res) => {
 orderWorkspace.get("/:id", read, async (req, res) => {
   const { id } = req.params;
   const order = await orderDetails(id);
+  if (!order.paid_at && order.payment_method !== "manual") fail(404, "Sifariş tapılmadı.");
   const [info, products, payments, mails] = await Promise.all([
     pool.query(
       `SELECT c.public_id,

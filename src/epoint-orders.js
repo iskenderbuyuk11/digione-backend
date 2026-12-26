@@ -37,7 +37,7 @@ async function markFailed(client, order) {
     ]);
 }
 
-export async function startEpoint(id) {
+export async function startEpoint(id, widget = false) {
   // The cart transaction has committed. Only lock this order while requesting
   // the bank URL so a repeated submission reuses the same transaction.
   return transaction(async (client) => {
@@ -46,14 +46,14 @@ export async function startEpoint(id) {
       return { order };
     const existing = (
       await client.query(
-        "SELECT redirect_url FROM epoint_checkouts WHERE order_id=$1",
+        "SELECT redirect_url,is_widget FROM epoint_checkouts WHERE order_id=$1",
         [id],
       )
     ).rows[0];
-    if (existing) return { order, redirectUrl: existing.redirect_url };
+    if (existing) return existing.is_widget ? { order } : { order, redirectUrl: existing.redirect_url };
     let checkout;
     try {
-      checkout = await requestEpoint(order);
+      checkout = await requestEpoint(order, {widget});
     } catch {
       // No bank URL reached the customer. Release the reservation.
       await markFailed(client, order);
@@ -62,10 +62,10 @@ export async function startEpoint(id) {
       };
     }
     await client.query(
-      "INSERT INTO epoint_checkouts(order_id,transaction_id,redirect_url) VALUES($1,$2,$3)",
-      [id, checkout.reference, checkout.redirect],
+      "INSERT INTO epoint_checkouts(order_id,transaction_id,redirect_url,is_widget) VALUES($1,$2,$3,$4)",
+      [id, checkout.reference, checkout.redirect, widget],
     );
-    return { order, redirectUrl: checkout.redirect };
+    return widget ? { order } : { order, redirectUrl: checkout.redirect };
   });
 }
 
@@ -76,20 +76,20 @@ export async function epointCallback(req, res) {
     const order = await lockOrder(client, result.orderId);
     const checkout = (
       await client.query(
-        "SELECT transaction_id FROM epoint_checkouts WHERE order_id=$1",
+        "SELECT transaction_id,is_widget FROM epoint_checkouts WHERE order_id=$1",
         [order.id],
       )
     ).rows[0];
     if (
-      checkout?.transaction_id !== result.reference ||
+      !checkout || (!(checkout.is_widget && checkout.transaction_id === null) && checkout.transaction_id !== result.reference) ||
       order.currency !== "AZN" ||
       order.total_cents !== result.amount
     )
       fail(422, "Epoint əməliyyatı sifarişlə uyğun gəlmir.");
     if (["paid", "refunded"].includes(order.payment_status)) return false;
     await client.query(
-      "UPDATE epoint_checkouts SET redirect_url=NULL WHERE order_id=$1",
-      [order.id],
+      "UPDATE epoint_checkouts SET transaction_id=coalesce(transaction_id,$3),redirect_url=NULL,failure_reason=coalesce($2,failure_reason) WHERE order_id=$1",
+      [order.id,result.failureReason,result.reference],
     );
     if (!result.success) {
       await markFailed(client, order);

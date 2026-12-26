@@ -264,14 +264,14 @@ support.get("/conversations/:id", async (req, res) => {
     if (can(actor, "orders")) {
       customer.orderCount = Number(
         (
-          await pool.query("SELECT count(*) FROM orders WHERE customer_id=$1", [
+          await pool.query("SELECT count(*) FROM confirmed_orders WHERE customer_id=$1", [
             row.customer_id,
           ])
         ).rows[0].count,
       );
       customer.orders = (
         await pool.query(
-          "SELECT id,number,status,payment_status,total_cents,created_at FROM orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 6",
+          "SELECT id,number,status,payment_status,total_cents,created_at FROM confirmed_orders WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 6",
           [row.customer_id],
         )
       ).rows;
@@ -301,7 +301,7 @@ support.get("/conversations/:id/orders/:orderId", async (req, res) => {
     fail(403, "Sifarişə baxmaq səlahiyyəti yoxdur.");
   const order = (
     await pool.query(
-      "SELECT id,number,status,payment_status,payment_method,total_cents,created_at FROM orders WHERE id=$1 AND customer_id=$2",
+      "SELECT id,number,status,payment_status,payment_method,total_cents,created_at FROM confirmed_orders WHERE id=$1 AND customer_id=$2",
       [req.params.orderId, row.customer_id],
     )
   ).rows[0];

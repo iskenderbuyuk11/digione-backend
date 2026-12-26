@@ -256,10 +256,6 @@ export async function createRenewalOrder(customer, input, payWalletOrder) {
       order.id,
       { idRequired: false },
     );
-    await notification(client, {
-      title: "Abunəlik yenilənməsi",
-      message: `DGN-${order.number} ödəniş gözləyir.`,
-    });
     if(useWallet){
       await payWalletOrder(client,order);
       return (await client.query("SELECT * FROM orders WHERE id=$1",[order.id])).rows[0];
