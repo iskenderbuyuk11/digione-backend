@@ -45,6 +45,8 @@ import { extensionPolicy } from "./commerce-extensions.js";
 import {activeOffers,offerPrice} from "./upsell.js";
 import { googleReady } from "./google-auth.js";
 import { epointWidgetAvailable } from "./epoint.js";
+import { loginMethods } from "./game-profiles.js";
+import { categoryAccountGame, gameNames } from "./game-catalog.js";
 import { startEpoint } from "./epoint-orders.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -186,6 +188,7 @@ async function buildPublicData() {
     .filter((c) => categoryPath(c.id).length)
     .map(({ banner: _legacyBanner, ...c }) => ({
       ...c,
+      game: categoryAccountGame(c),
       slug: categorySlug(c),
       categoryPath: categoryPath(c.id),
       url: paths.categories.get(c.id),
@@ -219,7 +222,7 @@ async function buildPublicData() {
     product.categoryPath = categoryPath(product.categoryId);
     product.game =
       product.categoryPath
-        .map((id) => allCategories.get(id)?.game)
+        .map((id) => categoryAccountGame(allCategories.get(id)))
         .find(Boolean) || "";
     product.requiresPlayerId = pubgIdRequired(product, product.categoryPath.map((id) => allCategories.get(id)));
     product.slug = productSlug(product);
@@ -462,6 +465,7 @@ async function buildPublicData() {
       mood: get("mood").map(({ enabled, volume, superTrack, superTitle, chimeTrack, chimeVolume, chimeEnabled }) => ({
         enabled, volume, superTrack, superTitle, chimeTrack, chimeVolume, chimeEnabled,
       }))[0] || { enabled: false },
+      gameNames, loginMethods,
       integrations: {
         googleAvailable: googleReady(),
         emailAvailable: !!settings.emailEnabled && mailReady(),
@@ -575,7 +579,7 @@ store.get("/upsell", async (req,res) => {
   const priority=new Map([...offers.keys()].map((id,i)=>[id,i]));
   for(const p of products){
     const rule=offers.get(p.id);
-    if(p.isSample||!p.inStock||(!ids.has(p.id)&&p.requiresPlayerId))continue;
+    if(p.isSample||!p.inStock||(!ids.has(p.id)&&(p.requiresPlayerId || p.loginTopup)))continue;
     if(!rule&&(ids.has(p.id)||targeted.has(p.id)||policy.automatic===false||preferred.size&&!preferred.has(p.id)))continue;
     if(req.query.gift==="1"&&(p.delivery!=="automatic"||p.isSubscription==="yes"))continue;
     const variants=p.variants?.length?p.variants:[{sku:"",price:p.price,oldPrice:p.oldPrice,image:p.image,inStock:p.inStock,name:""}];

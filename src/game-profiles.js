@@ -2,19 +2,16 @@ import { Router } from "express";
 import { pool, transaction, fail } from "./db.js";
 import { pubgAccount } from "./pubg.js";
 
-export const games = [
-  "pubg-mobile",
-  "free-fire",
-  "mobile-legends",
-  "genshin-impact",
-];
+import { gameNames, numericGame } from "./game-catalog.js";
+export const games = Object.keys(gameNames);
 export function gameFields(game, input) {
   if (!games.includes(game)) fail(422, "Dəstəklənməyən oyun.");
   const playerId =
     typeof input?.playerId === "string" ? input.playerId.trim() : "";
   const serverId =
     typeof input?.serverId === "string" ? input.serverId.trim() : "";
-  if (!/^\d{5,20}$/.test(playerId))
+  if (!numericGame(game) && !/^[^\u0000-\u001f\u007f]{1,100}$/u.test(playerId)) fail(422,"Hesab identifikatoru 1–100 simvol olmalıdır.");
+  if (numericGame(game) && !/^\d{5,20}$/.test(playerId))
     fail(422, "Oyunçu ID-si 5–20 rəqəm olmalıdır.");
   if (
     game === "mobile-legends" ? !/^\d{1,20}$/.test(serverId) : serverId !== ""
@@ -28,6 +25,16 @@ export function validateGameAccount(game, input, customerId) {
     : { ...gameFields(game, input), verified: false };
 }
 // Hash only canonical player identifiers, never a short-lived verification token.
+export const loginMethods = ["E-poçt", "İstifadəçi adı", "Google", "Apple", "Facebook", "Digər"];
+export function loginDetails(details) {
+  const method = details?.method;
+  const identifier = typeof details?.identifier === "string" ? details.identifier.trim() : "";
+  if (!loginMethods.includes(method) || !identifier || identifier.length > 254 ||
+      /[\u0000-\u001f\u007f]/.test(identifier) ||
+      (method === "E-poçt" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)))
+    fail(422, "Giriş üsulunu və düzgün e-poçt ünvanını və ya istifadəçi adını daxil edin.");
+  return {method, identifier};
+}
 export function gameAccountFingerprint(input) {
   const map = input.gameAccounts;
   if (
@@ -48,7 +55,9 @@ export function gameAccountFingerprint(input) {
     ]);
   const playerId =
     map?.["pubg-mobile"]?.playerId || input.gameAccount?.playerId || "";
-  return { playerId, ...(other.length ? { gameAccounts: other } : {}) };
+  const logins = Object.entries(input.loginAccounts || {}).sort(([a],[b]) => a.localeCompare(b))
+    .map(([key, details]) => [key, loginDetails(details)]);
+  return { playerId, ...(logins.length ? {loginAccounts:logins} : {}), ...(other.length ? { gameAccounts: other } : {}) };
 }
 
 export const gameProfiles = Router();

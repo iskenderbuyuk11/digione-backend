@@ -2,12 +2,15 @@ import crypto from "node:crypto";
 import { fail } from "./db.js";
 import { hmac } from "./security.js";
 
+import { categoryAccountGame } from "./game-catalog.js";
+
 export const pubgLookupReady = () =>
   process.env.PUBG_LOOKUP_PROVIDER === "volsever" &&
   !!process.env.PUBG_LOOKUP_API_KEY;
 // Stored category metadata identifies ID top-ups; subscriptions and codes do not need an ID.
 export function pubgIdRequired(product, categories) {
-  if (["free-fire", "mobile-legends", "genshin-impact"].includes(product.game))
+  if (product.loginTopup === true) return false;
+  if (product.game && product.game !== "pubg-mobile")
     return product.playerIdRequirement === "required";
   if (product.game !== "pubg-mobile" || product.playerIdRequirement === "none")
     return false;
@@ -33,7 +36,7 @@ export async function categoryPlayerIdRequired(client, id, category, product) {
     ).rows[0]?.data;
   }
   return pubgIdRequired(
-    { ...product, game: categories.find((c) => c.game)?.game || "" },
+    { ...product, game: categories.map(categoryAccountGame).find(Boolean) || "" },
     categories,
   );
 }
@@ -48,7 +51,7 @@ export async function categoryGame(client, id, category) {
     seen = new Set([id]);
   while (current) {
     if (current.active === false) fail(422, "Kateqoriya aktiv deyil.");
-    if (current.game) game ||= current.game;
+    game ||= categoryAccountGame(current);
     if (!current.parentId) return game;
     if (seen.has(current.parentId))
       fail(422, "Kateqoriya strukturu düzgün deyil.");

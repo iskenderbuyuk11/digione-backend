@@ -82,7 +82,7 @@ export async function validateGift(customer, input, items, client) {
   if (
     items.some(
       (i) =>
-        i.delivery !== "automatic" || i.subscriptionPlan || i.requiresGameId,
+        i.delivery !== "automatic" || i.subscriptionPlan || i.requiresGameId || i.loginTopup,
     )
   )
     fail(

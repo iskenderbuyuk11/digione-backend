@@ -1,6 +1,7 @@
 import { z } from "zod";
 import sanitizeHtml from "sanitize-html";
 import { HttpError } from "./db.js";
+import { gameNames } from "./game-catalog.js";
 const f = (key, label, type = "text", extra = {}) => ({
   key,
   label,
@@ -21,6 +22,7 @@ const fields = {
   products: [
     f("name", "Məhsulun adı", "text", { required: true }),
     image,
+    f("loginTopup", "Hesaba giriş ilə yükləmə", "boolean", { default: false }),
     f("gallery", "Əlavə şəkillər", "images"),
     f("categoryId", "Kateqoriya", "categories", { required: true }),
     selector(
@@ -95,7 +97,7 @@ const fields = {
       "", "gamepad-2", "gift", "wallet-cards", "music-2", "headphones", "clapperboard",
       "code-xml", "crosshair", "shopping-bag", "star", "globe", "blocks"
     ], {default: ""}),
-    selector("game", "Oyun inteqrasiyası", ["", "pubg-mobile", "free-fire", "mobile-legends", "genshin-impact"], {
+    selector("game", "Oyun inteqrasiyası", ["", ...Object.keys(gameNames)], {
       default: "",
     }),
     f("showSection", "Ana səhifədə ayrıca bölmə", "boolean"),

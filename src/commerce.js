@@ -13,7 +13,7 @@ import crypto from "node:crypto";
 import { pool, transaction, audit, notification, fail } from "./db.js";
 import { getConfig, encrypt, decrypt, hmac } from "./security.js";
 import { categoryGame, categoryPlayerIdRequired } from "./pubg.js";
-import { validateGameAccount, gameAccountFingerprint } from "./game-profiles.js";
+import { loginDetails, validateGameAccount, gameAccountFingerprint } from "./game-profiles.js";
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
@@ -222,7 +222,9 @@ async function prepareCart(customer, input, client, reserve = false) {
         category.data,
         row.data,
       );
-    const gameAccount = reserve && requiresGameId
+    const gameAccount = reserve && row.data.loginTopup === true
+        ? {game, login:loginDetails(input.loginAccounts?.[identity.key])}
+        : reserve && requiresGameId
         ? validateGameAccount(game, input.gameAccounts?.[game] || (game === "pubg-mobile" ? input.gameAccount : null), customer.id)
         : {};
     const normal = await discountPrice(

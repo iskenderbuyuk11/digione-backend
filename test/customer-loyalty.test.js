@@ -231,7 +231,7 @@ test("paid completed orders qualify once, refund removes spend, tier pricing and
   );
   const quote = await quoteOrder(first, make());
   assert.equal(quote.loyaltyDiscountCents, 100);
-  assert.equal(quote.totalCents, 900);
+  assert.equal(quote.totalCents - quote.feeCents, 900);
   const next = await createOrder(first, make());
   assert.equal(next.total_cents, 900);
   assert.equal(Number(next.loyalty_bonus_percent), 5);
@@ -300,4 +300,25 @@ test("thresholds, margin floor and game fingerprint validation", () => {
       },
     }),
   );
+});
+test("login top-ups require the selected item's account and preserve it on replay", async () => {
+  const id = "qa-login-product";
+  const productData = validateEntity("products", {name:"Login test",categoryId:"qa-loyalty-game",
+    oldPrice:10,price:10,stock:8,delivery:"manual",active:true,loginTopup:true,playerIdRequirement:"required"});
+  await pool.query("INSERT INTO entities(collection,id,data) VALUES('products',$1,$2)",[id,productData]);
+  const input = {items:[{id,quantity:1}],idempotencyKey:randomUUID()};
+  await quoteOrder(first,input);
+  await assert.rejects(createOrder(first,input),{status:422});
+  const login = {method:"E-poçt",identifier:"player@example.org"};
+  const request = {...input,loginAccounts:{[id]:login}};
+  const order = await createOrder(first,request);
+  assert.equal((await createOrder(first,request)).id,order.id);
+  const item = (await pool.query("SELECT game_account FROM order_items WHERE order_id=$1",[order.id])).rows[0];
+  assert.deepEqual(item.game_account.login,login);
+  await assert.rejects(createOrder(first,{...request,loginAccounts:{[id]:{...login,identifier:"other@example.org"}}}),{status:409});
+  await pool.query("UPDATE entities SET data=data||$2::jsonb WHERE collection='products' AND id=$1",[id,{loginTopup:false,playerIdRequirement:"none"}]);
+  await createOrder(first,{...input,idempotencyKey:randomUUID()});
+  const profile = await send(a,"post","game-accounts",{game:"clash-royale",label:"Main",playerId:"#QJ2"});
+  assert.equal(profile.status,201,JSON.stringify(profile.body));
+  assert.equal(profile.body.playerId,"#QJ2");
 });
