@@ -226,7 +226,7 @@ export async function recordLegal(
         }),
       ],
     );
-  if (context === "registration" && r.enabled && input.marketing === true) {
+  if (context === "registration" && input.marketing === true) {
     const notice = (await currentVersions(client)).find(
       (v) => v.slug === "email-notification-policy",
     );

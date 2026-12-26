@@ -1,3 +1,4 @@
+import { confirmRegistrationNewsletter } from "./newsletter.js";
 import { recordLegal, pendingLegal } from "./legal-core.js";
 import { attributeReferral } from "./reward-program.js";
 import { emailVerification } from "./email-verification.js";
@@ -452,6 +453,7 @@ auth.post("/customer/register", limit, async (req, res) => {
       });
     throw error;
   }
+  confirmRegistrationNewsletter(parsed.data.email, req.body.legal);
   res.status(201).json({ ok: true });
 });
 auth.post("/customer/login", limit, async (req, res) => {

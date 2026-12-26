@@ -1,3 +1,4 @@
+import { confirmRegistrationNewsletter } from "./newsletter.js";
 import { recordLegal, validateLegal } from "./legal-core.js";
 import crypto from "node:crypto";
 import { attributeReferral, inviteCode, rewardConfig } from "./reward-program.js";
@@ -377,6 +378,8 @@ googleAuth.get("/callback", async (req, res) => {
       );
       return { registered: true };
     });
+    if (result.registered)
+      confirmRegistrationNewsletter(profile.email, flow.legal_proof);
     return res.redirect(
       303,
       frontUrl(result.error || "success", flow.next_path, result.registered),

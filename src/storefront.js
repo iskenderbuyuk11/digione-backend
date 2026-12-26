@@ -20,7 +20,6 @@ import sharp from "sharp";
 import {
   getConfig,
   customerOnly,
-  random,
   hash,
   hmac,
   equal,
@@ -37,7 +36,8 @@ import {
   createSandboxPayment,
   sandboxPaymentDetails,
 } from "./commerce.js";
-import { mailReady, sendMail } from "./mail.js";
+import { mailReady } from "./mail.js";
+import { requestNewsletterConfirmation } from "./newsletter.js";
 import { events, changed, contentVersion } from "./events.js";
 import { lookupPubg, pubgLookupReady, pubgIdRequired } from "./pubg.js";
 import { loyaltyFor, loyaltyProgress } from "./loyalty.js";
@@ -1207,25 +1207,7 @@ store.post("/subscribe", publicLimit, async (req, res) => {
     .toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
     fail(422, "E-poçt ünvanı yanlışdır.");
-  const settings = await getConfig("settings");
-  if (!settings.emailEnabled || !mailReady())
-    fail(
-      503,
-      "Abunəlik xidməti aktiv deyil: SMTP qoşulmayıb. E-poçt qeydə alınmadı.",
-    );
-  const token = random();
-  await pool.query(
-    "INSERT INTO subscriptions(email,token_hash,expires_at) VALUES($1,$2,now()+interval '24 hours') ON CONFLICT(email) DO UPDATE SET token_hash=$2,expires_at=now()+interval '24 hours'",
-    [email, hash(token)],
-  );
-  const result = await sendMail(
-    email,
-    "Digione.az abunəliyini təsdiqlə",
-    `Abunəliyi təsdiqləmək üçün bu keçidi açın: ${config.apiOrigin}/api/subscribe/confirm?token=${token}`,
-    { privateBody: "Abunəliyin təsdiqi" },
-  );
-  if (!result.sent)
-    fail(503, "Təsdiq məktubu göndərilmədi. Bir az sonra yenidən cəhd edin.");
+  await requestNewsletterConfirmation(email);
   res.json({ accepted: true });
 });
 store.get("/subscribe/confirm", async (req, res) => {
