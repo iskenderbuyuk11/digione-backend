@@ -30,7 +30,7 @@ test("Storefront category, newsletter, logo, player input, notifications and con
     const errors=[];
     page.on("pageerror",e=>errors.push(e.stack));
     const source=await fs.readFile(path.join(root,"pages/kateqoriya.html"),"utf8");
-    const scripts=["branding","category-ui","mobile-navigation","notifications","game-accounts","products","community-data","community","storefront","category-page"];
+    const scripts=["branding","category-ui","mobile-navigation","notifications","game-accounts","products","community-data","community","storefront","home-filters","category-page"];
     const html=source.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"")
       .replace("</head>",scripts.map(s=>'<script defer src="/assets/js/'+s+'.js"></script>').join("")+
         '<link rel="stylesheet" href="/assets/css/product-page.css"></head>');
@@ -62,6 +62,10 @@ test("Storefront category, newsletter, logo, player input, notifications and con
     assert.deepEqual(errors,[]);
     assert.equal(await page.locator(".dg-category-banner,.dg-deals__note").count(),0);
     await page.locator(".dg-category-layout").waitFor();
+    assert.equal(await page.locator(".dg-category-sidebar").count(),0);
+    await page.click(".dg-category-layout .dg-hf-trigger");
+    await page.waitForSelector("dialog.dg-hf[open]");
+    await page.click("[data-hf-close]");
     for(const width of [320,390,768,1280]){
       await page.setViewportSize({width,height:780});
       const rect=await page.locator(".dc-subscribe__field").boundingBox();
