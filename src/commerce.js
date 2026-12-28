@@ -17,6 +17,7 @@ import { loginDetails, validateGameAccount, gameAccountFingerprint } from "./gam
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
+import { fpayAvailable } from "./fpay.js";
 import { epointAvailable, epointWidgetAvailable } from "./epoint.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
@@ -375,7 +376,7 @@ export async function quoteOrder(
     const settings = await getConfig("settings", client);
     const walletBalanceCents = await walletAmount(customer.id, client);
     const paymentMethods = sandboxAvailable ? [{id:"sandbox",name:"Test ödənişi · simulyasiya"}]
-      : settings.maintenance ? [] : paymentOptions(q.total,walletBalanceCents);
+      : settings.maintenance ? [] : paymentOptions(q.total,walletBalanceCents,{cart:true});
     if (epointWidgetAvailable() && !sandboxAvailable && !settings.maintenance) {
       const card = paymentMethods.find(m => m.id === "epoint");
       paymentMethods.push({...card, id:"epoint_widget", name:"Apple Pay / Google Pay"});
@@ -417,12 +418,15 @@ export async function createOrder(customer, input) {
     fail(403, "Test ödənişi üçün ayrıca sandbox rejimindən istifadə edin.");
   const useWallet = input.paymentMethod === "wallet";
   const useEpoint = input.paymentMethod === "epoint";
-  if (input.paymentMethod && !["manual", "wallet", "epoint"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
+  const useFpay = input.paymentMethod === "fizza";
+  const pricedPayment = useWallet || useEpoint || useFpay;
+  if (useFpay && !fpayAvailable()) fail(503,"Fizza Pay əlçatan deyil.");
+  if (input.paymentMethod && !["manual", "wallet", "epoint", "fizza"].includes(input.paymentMethod)) fail(422,"Ödəniş üsulu etibarlı deyil.");
   if (useEpoint && !epointAvailable()) fail(503, "Epoint ödənişi hazırda əlçatan deyil.");
-  if ((useWallet || useEpoint) && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0))
+  if (pricedPayment && (!Number.isSafeInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0))
     fail(409, "Ödəniş məbləği təsdiqlənməyib. Səhifəni yeniləyin və yenidən cəhd edin.");
   if (
-    !useWallet && !useEpoint &&
+    !pricedPayment &&
     (!settings.manualPayments ||
       !String(settings.paymentInstructions || "").trim()) &&
     !(process.env.NODE_ENV === "test" && process.env.PAYMENT_WEBHOOK_SECRET)
@@ -449,7 +453,7 @@ export async function createOrder(customer, input) {
           .trim()
           .toUpperCase(),
         bonus: Number(input.bonus || 0),
-        ...(useWallet || useEpoint ? {paymentMethod:input.paymentMethod,expectedTotalCents:input.expectedTotalCents} : {}),
+        ...(pricedPayment ? {paymentMethod:input.paymentMethod,expectedTotalCents:input.expectedTotalCents} : {}),
         ...gameAccountFingerprint(input),
         ...checkoutExtensionFingerprint(input),
       }),
@@ -478,15 +482,20 @@ export async function createOrder(customer, input) {
         previous.renewal_subscription_id ||
         (previous.payment_method === "wallet") !== useWallet ||
         (previous.payment_method === "epoint") !== useEpoint ||
+        (previous.payment_method === "fizza") !== useFpay ||
         (previous.request_hash && previous.request_hash !== requestHash)
       )
         fail(409, "Bu əməliyyat açarı başqa səbət üçün istifadə edilib.");
       return previous;
     }
+    if (useFpay) {
+      const profile = (await client.query("SELECT phone,name FROM customers WHERE id=$1",[customer.id])).rows[0];
+      if (!profile?.name?.trim() || !profile.phone?.trim()) fail(422,"Fizza Pay üçün profilinizdə ad və telefon nömrəsini doldurun.");
+    }
     const { items, subtotal, reduction, spent, total:netTotal, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
     const {totalCents:total,feeCents,feeBps}=pricePayment(netTotal,input.paymentMethod);
-    if((useWallet || useEpoint) && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
+    if(pricedPayment && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
     const order = (
       await client.query(
         "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent,fee_cents,fee_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *",
@@ -498,7 +507,7 @@ export async function createOrder(customer, input) {
           total,
           couponId,
           input.idempotencyKey,
-          useWallet || useEpoint ? input.paymentMethod : settings.manualPayments ? "manual" : "webhook",
+          pricedPayment ? input.paymentMethod : settings.manualPayments ? "manual" : "webhook",
           bonusCap,
           requestHash,
           loyaltyDiscount,
@@ -856,6 +865,7 @@ export async function confirmPayment(
   if (amount !== order.total_cents || currency !== order.currency)
     fail(422, "Ödəniş məbləği və ya valyutası sifarişlə uyğun deyil.");
   if ((provider === "wallet") !== (order.payment_method === "wallet")) fail(409,"Ödəniş provayderi sifarişin ödəniş üsuluna uyğun deyil.");
+  if ((provider === "fizza") !== (order.payment_method === "fizza")) fail(409,"Fizza Pay təsdiqi tələb olunur.");
   if ((provider === "epoint") !== (order.payment_method === "epoint")) fail(409,"Ödəniş provayderi sifarişin ödəniş üsuluna uyğun deyil.");
   if (provider === "wallet") {
     const debit = (await client.query("SELECT 1 FROM customer_wallet_ledger WHERE order_id=$1 AND customer_id=$2 AND operation_type='order_payment' AND amount_cents=$3",[order.id,order.customer_id,-order.total_cents])).rowCount;

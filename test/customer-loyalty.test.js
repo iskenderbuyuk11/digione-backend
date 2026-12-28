@@ -322,3 +322,40 @@ test("login top-ups require the selected item's account and preserve it on repla
   assert.equal(profile.status,201,JSON.stringify(profile.body));
   assert.equal(profile.body.playerId,"#QJ2");
 });
+
+test("FPAY hosted checkout verifies result fields and settles repeated callbacks once", async t => {
+  Object.assign(process.env,{FPAY_USERNAME:"qa",FPAY_AUTH_KEY:"test-only",FPAY_ENABLED:"true",FPAY_MERCHANT_NAME:"qa-shop"});
+  const {createHash,createHmac}=await import("node:crypto");
+  const paymentKey=randomUUID();
+  let outgoing, amount;
+  const {startFpay}=await import("../src/fpay-orders.js");
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    const path=new URL(url).pathname;
+    const body=JSON.parse(options.body);
+    const digest=createHash("sha256").update(options.body).digest("hex");
+    assert.equal(options.headers["X-Signature"],createHmac("sha256","test-only").update([options.headers["X-Timestamp"],"POST",path,digest].join(".")).digest("hex"));
+    if(path==="/get-payment-key"){
+      outgoing=body;
+      return Response.json({status:"OK",data:{paymentKey,redirectUrl:"https://ecommerce.fpay.az/pay/"+paymentKey}});
+    }
+    assert.equal(path,"/result");
+    return Response.json({status:"OK",data:{paymentKey,merchantTransactionId:outgoing.merchantTransactionId,
+      amount,merchantName:"qa-shop",currency:"AZN",transactionType:"SMS",status:"SUCCESS"}});
+  });
+  const cart={items:[{id:product,quantity:1}],paymentMethod:"fizza",idempotencyKey:randomUUID(),
+    gameAccounts:{"mobile-legends":{playerId:"123456789",serverId:"1234"}}};
+  const option=(await quoteOrder(second,cart)).paymentMethods.find(m=>m.id==="fizza");
+  assert.equal(option.available,true);
+  cart.expectedTotalCents=option.totalCents;
+  await pool.query("UPDATE customers SET phone='+994500000000' WHERE id=$1",[second.id]);
+  const order=await createOrder(second,cart);
+  assert.equal((await startFpay(order.id)).redirectUrl,"https://ecommerce.fpay.az/pay/"+paymentKey);
+  assert.equal(outgoing.amount,option.totalCents);
+  const app=supertest(createApp());
+  amount=1;
+  await app.get("/api/payments/fpay/result/"+paymentKey).expect(422);
+  amount=option.totalCents;
+  await app.get("/api/payments/fpay/result/"+paymentKey).expect(200);
+  await app.get("/api/payments/fpay/return/"+paymentKey).expect(303);
+  assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM payments WHERE order_id=$1 AND provider='fizza'",[order.id])).rows[0].n,1);
+});

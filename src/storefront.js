@@ -47,6 +47,7 @@ import { googleReady } from "./google-auth.js";
 import { epointWidgetAvailable } from "./epoint.js";
 import { loginMethods } from "./game-profiles.js";
 import { categoryAccountGame, gameNames } from "./game-catalog.js";
+import { startFpay } from "./fpay-orders.js";
 import { startEpoint } from "./epoint-orders.js";
 import { demoAvailable, demoQuote, createDemoOrder } from "./demo-checkout.js";
 import { categorySlug, renderSeo, sitemap, robots } from "./seo.js";
@@ -993,6 +994,7 @@ store.post("/customer/orders", customerOnly, publicLimit, async (req, res) => {
     fail(422, "Bu sifariş üçün Apple Pay və Google Pay əlçatan deyil.");
   const input = widget ? {...req.body, paymentMethod:"epoint"} : req.body;
   let order = await createOrder(req.customer, input);
+  if (order.payment_method === "fizza") return res.status(201).json(await startFpay(order.id));
   if (order.payment_method === "epoint") {
     const result = await startEpoint(order.id, widget);
     changed();

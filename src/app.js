@@ -23,6 +23,7 @@ import {
 import { auth } from "./auth.js";
 import { admin } from "./admin.js";
 import { store, publicData, resolveCatalogRoute } from "./storefront.js";
+import { fpayReturn, fpayWebhook } from "./fpay-orders.js";
 import { epointCallback } from "./epoint-orders.js";
 import { integrations } from "./integrations.js";
 import { customerDashboard } from "./customer.js";
@@ -201,6 +202,8 @@ export function createApp() {
   // Public opt-out uses a per-message signature and never relies on cookies.
   app.route("/api/mail/unsubscribe/:id/:token").get(unsubscribe).post(unsubscribe);
   // Signed server callbacks must also work during storefront maintenance.
+  app.get("/api/payments/fpay/result/:key", fpayWebhook);
+  app.get("/api/payments/fpay/return/:key", fpayReturn);
   app.post("/api/payments/epoint/result",
     express.urlencoded({ extended: false, limit: "96kb", parameterLimit: 10 }),
     epointCallback);

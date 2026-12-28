@@ -1,3 +1,4 @@
+import { fpayAvailable } from "./fpay.js";
 import { fail } from "./db.js";
 import { epointAvailable } from "./epoint.js";
 
@@ -12,10 +13,10 @@ export function pricePayment(amountCents, method) {
   if (totalCents > 2147483647) fail(422,"Məbləğ icazə verilən həddi keçir.");
   return {feeBps,feeCents,totalCents};
 }
-export function paymentOptions(amount, balance) {
+export function paymentOptions(amount, balance, {cart=false}={}) {
   const options = [
     {id:"epoint",name:"Epoint",available:epointAvailable()},
-    {id:"fizza",name:"Fizza Pay",available:false},
+    {id:"fizza",name:"Fizza Pay",available:cart && fpayAvailable()},
     {id:"giftcard",name:"Giftcard",available:false},
   ];
   if (balance != null) {
