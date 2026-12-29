@@ -496,7 +496,7 @@ admin.get(
 admin.get("/payments", requirePermission("payments"), async (req, res) => {
   const { page, limit } = paging(req);
   const result = await pool.query(
-    "SELECT p.*,o.number,count(*) OVER() AS full_count FROM payments p JOIN orders o ON o.id=p.order_id WHERE (p.reference ILIKE $3 OR p.provider ILIKE $3 OR o.number::text ILIKE $3) AND ($4='' OR p.status=$4) ORDER BY p.verified_at DESC LIMIT $1 OFFSET $2",
+    "SELECT p.*,o.number,o.payment_method,o.payment_status AS order_payment_status,count(*) OVER() AS full_count FROM payments p JOIN orders o ON o.id=p.order_id WHERE (p.reference ILIKE $3 OR p.provider ILIKE $3 OR o.number::text ILIKE $3) AND ($4='' OR p.status=$4) ORDER BY p.verified_at DESC LIMIT $1 OFFSET $2",
     [
       limit,
       (page - 1) * limit,
@@ -553,21 +553,22 @@ admin.post(
   async (req, res) => {
     if (!uuid(req.body.orderId) || req.body.confirmed !== true || String(req.body.reference || "").trim().length < 5)
       fail(422, "Geriödəmə təsdiqi və səbəb / bank istinadı tələb olunur.");
-    const walletRefund = await transaction(async (client) => {
+    const paymentMethod = await transaction(async (client) => {
       const order=(await client.query("SELECT payment_method FROM orders WHERE id=$1 FOR UPDATE",[req.body.orderId])).rows[0];
       await refundPayment(
         client,
         req.body.orderId,
         String(req.body.reference).trim().slice(0, 200),
         req.admin,
+        req.body.settleManualFpay === true,
       );
-      return order?.payment_method === "wallet";
+      return order?.payment_method;
     });
     changed();
     res.json({
       ok: true,
       message:
-        walletRefund ? "Sifariş məbləği müştərinin DIGIONE balansına qaytarıldı." : "Real geriödəmə qeydə alındı. Bu əməliyyat bank köçürməsi etmir.",
+        paymentMethod === "fizza" ? "FPay ödənişin tam geri qaytarılmasını təsdiqlədi." : paymentMethod === "wallet" ? "Sifariş məbləği müştərinin DIGIONE balansına qaytarıldı." : "Real geriödəmə qeydə alındı. Bu əməliyyat bank köçürməsi etmir.",
     });
   },
 );

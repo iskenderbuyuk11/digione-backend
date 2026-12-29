@@ -38,9 +38,10 @@ async function reconcile(id,key) {
     const order = (await client.query("SELECT * FROM orders WHERE id=$1 AND payment_method='fizza' FOR UPDATE",[id])).rows[0];
     if (!order || payment.paymentKey !== key || payment.merchantTransactionId !== id ||
         payment.merchantName !== process.env.FPAY_MERCHANT_NAME || payment.transactionType !== "SMS" ||
-        payment.amount !== order.total_cents || payment.currency !== order.currency || order.currency !== "AZN")
+        payment.currency !== order.currency || order.currency !== "AZN")
       fail(422,"Fizza Pay əməliyyatı sifarişlə uyğun gəlmir.");
     if (order.payment_status !== "unpaid") return false;
+    if (payment.amount !== order.total_cents) fail(422, "FPay məbləği sifarişlə uyğun gəlmir.");
     if (payment.status === "SUCCESS") {
       await confirmPayment(client,id,{provider:"fizza",reference:key,amount:payment.amount,currency:payment.currency});
       return order.status === "pending";

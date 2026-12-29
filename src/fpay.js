@@ -7,6 +7,29 @@ export function fpayAvailable() {
   return process.env.FPAY_ENABLED === "true" && Boolean(process.env.FPAY_USERNAME &&
     process.env.FPAY_AUTH_KEY && process.env.FPAY_MERCHANT_NAME);
 }
+export async function refundFpay(order, paymentKey) {
+  const payload = {paymentKey};
+  async function result() {
+    const payment = await fpayRequest("/result", payload);
+    if (payment.paymentKey !== paymentKey || payment.merchantTransactionId !== order.id ||
+        payment.merchantName !== process.env.FPAY_MERCHANT_NAME || payment.transactionType !== "SMS" ||
+        payment.currency !== order.currency || order.currency !== "AZN")
+      fail(422, "FPay ödənişi sifarişlə uyğun gəlmir.");
+    return payment;
+  }
+  const fullyRefunded = payment => payment.status === "REFUNDED" && payment.amount === 0 &&
+    payment.totalAmount === 0 && payment.refundedAmount >= order.total_cents;
+  const payment = await result();
+  // A previous refund may have settled even though its response or local commit was lost.
+  if (fullyRefunded(payment)) return;
+  if (payment.status !== "SUCCESS" || payment.amount !== order.total_cents || payment.amount <= 0 ||
+      !Number.isSafeInteger(payment.totalAmount) || payment.totalAmount < payment.amount)
+    fail(409, "FPay ödənişinin statusu və ya məbləği tam geri qaytarma üçün uyğun deyil.");
+  await fpayRequest("/refund", {paymentKey, amount: payment.totalAmount});
+  if (!fullyRefunded(await result()))
+    fail(409, "FPay tam geri qaytarmanı hələ təsdiqləməyib. Statusu yenidən yoxlayın.");
+}
+
 export async function fpayRequest(path, payload) {
   const body = JSON.stringify(payload);
   const timestamp = String(Math.floor(Date.now()/1000));

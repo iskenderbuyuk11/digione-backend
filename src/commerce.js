@@ -17,7 +17,7 @@ import { loginDetails, validateGameAccount, gameAccountFingerprint } from "./gam
 import { loyaltyFor, loyaltyReduction, lockLoyalty, notifyLevelIncrease } from "./loyalty.js";
 import { checkoutExtensionFingerprint, familyCheckout, spendFamilyBonus, earnFamilyBonus, releaseFamilyBonus, refundFamilyBonus, validateGift, insertGift, notifyGiftReady } from "./commerce-extensions.js";
 import { walletAmount, debitWallet, refundWallet } from "./wallet.js";
-import { fpayAvailable } from "./fpay.js";
+import { fpayAvailable, refundFpay } from "./fpay.js";
 import { epointAvailable, epointWidgetAvailable } from "./epoint.js";
 export const cents = (value) => {
   const n = Math.round(Number(value) * 100);
@@ -1059,17 +1059,46 @@ export async function releaseOrder(client, order) {
     );
   await releaseFamilyBonus(client, order);
 }
-export async function refundPayment(client, orderId, reference, actor) {
+export async function refundPayment(client, orderId, reference, actor, settleManualFpay = false) {
   const order = (
     await client.query("SELECT * FROM orders WHERE id=$1 FOR UPDATE", [orderId])
   ).rows[0];
+  if (settleManualFpay) {
+    if (order?.payment_method !== "fizza" || order.payment_status !== "refunded")
+      fail(409, "Bu sifarişdə əvvəlki manual FPay geri ödənişi yoxdur.");
+    const legacy = (await client.query(
+      `SELECT p.id, f.payment_key FROM payments p JOIN fpay_checkouts f USING(order_id)
+       WHERE p.order_id=$1 AND p.provider='manual_refund' AND p.status='refunded'
+         AND p.amount_cents=$2 AND p.currency=$3 FOR UPDATE OF p`,
+      [order.id, order.total_cents, order.currency],
+    )).rows;
+    if (legacy.length !== 1) fail(409, "Tamamlanacaq manual geri ödəniş tapılmadı.");
+    await refundFpay(order, legacy[0].payment_key);
+    await client.query("UPDATE payments SET provider='fizza_refund', reference=$2 WHERE id=$1",
+      [legacy[0].id, legacy[0].payment_key]);
+    await audit(client, actor, "fpay_refund_settled", "payments", order.id, {reference});
+    return;
+  }
   if (!order || order.payment_status !== "paid")
     fail(409, "Geri qaytarılacaq təsdiqlənmiş ödəniş yoxdur.");
-  if (order.payment_method === "wallet") await refundWallet(client,order,actor,reference);
+  let provider = "manual_refund";
+  let paymentReference = reference;
+  if (order.payment_method === "fizza") {
+    const checkout = (await client.query("SELECT payment_key FROM fpay_checkouts WHERE order_id=$1", [order.id])).rows[0];
+    if (!checkout) fail(409, "FPay ödəniş açarı tapılmadı.");
+    await refundFpay(order, checkout.payment_key);
+    provider = "fizza_refund";
+    paymentReference = checkout.payment_key;
+  }
+  if (order.payment_method === "wallet") {
+    provider = "wallet_refund";
+    paymentReference = `wallet-refund:${order.id}`;
+    await refundWallet(client, order, actor, reference);
+  }
   await lockLoyalty(client, order.customer_id);
   await client.query(
     "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,$2,$3,$4,$5,'refunded')",
-    [orderId, order.payment_method === "wallet" ? "wallet_refund" : "manual_refund", order.payment_method === "wallet" ? `wallet-refund:${order.id}` : reference, order.total_cents, order.currency],
+    [orderId, provider, paymentReference, order.total_cents, order.currency],
   );
   await client.query(
     "UPDATE orders SET status='refunded',payment_status='refunded',updated_at=now() WHERE id=$1",
