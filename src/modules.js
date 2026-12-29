@@ -343,6 +343,7 @@ const fields = {
       default: "left",
     }),
     f("marqueeActive", "Reklam zolağı aktivdir", "boolean", { default: true }),
+    f("streamersActive", "Digione Yayımçıları bölməsi aktivdir", "boolean", { default: false }),
   ],
   "live-support": [
     f("enabled", "Canlı dəstək aktivdir", "boolean", { default: true }),

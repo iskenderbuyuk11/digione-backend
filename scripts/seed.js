@@ -209,6 +209,7 @@ export async function seed(db = pool) {
       marqueeBold: true,
       marqueeDirection: "left",
       marqueeActive: true,
+      streamersActive: false,
     });
     await put("bonus", {
       active: false,
