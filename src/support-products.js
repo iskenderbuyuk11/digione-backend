@@ -18,10 +18,13 @@ export function supportProducts(data, query, normalize) {
     .slice(0, scored[0]?.score ? 16 : 8)
     .map(({ p, category }) => ({
       id: p.id, name: p.name, priceAZN: p.price, category,
+      delivery: p.delivery, game: p.game, requiresPlayerId: p.requiresPlayerId,
+      loginTopup: p.loginTopup === true, region: p.region, bonus: p.bonus,
+      description: String(p.description || "").replace(/<[^>]*>/g, " ").slice(0, 480),
       inStock: p.inStock === true, isSample: p.isSample === true, url: p.url,
       variants: (p.variants || []).map((v) => ({
         name: v.name, priceAZN: v.price, inStock: v.inStock,
-        region: v.region, currency: v.currency, url: variantUrl(p.url, v.sku),
+        region: v.region, currency: v.currency, bonus: v.bonus, url: variantUrl(p.url, v.sku),
       })),
     }));
 }

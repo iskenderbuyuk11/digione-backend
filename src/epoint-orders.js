@@ -95,13 +95,13 @@ export async function epointCallback(req, res) {
       await markFailed(client, order);
       return false;
     }
-    await confirmPayment(client, order.id, {
+    const confirmation = await confirmPayment(client, order.id, {
       provider: "epoint",
       reference: result.reference,
       amount: result.amount,
       currency: "AZN",
     });
-    return order.status === "pending";
+    return order.status === "pending" && !confirmation.needsRefund;
   });
   if (paid) {
     try {

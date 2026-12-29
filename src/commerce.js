@@ -492,13 +492,14 @@ export async function createOrder(customer, input) {
       const profile = (await client.query("SELECT phone,name FROM customers WHERE id=$1",[customer.id])).rows[0];
       if (!profile?.name?.trim() || !profile.phone?.trim()) fail(422,"Fizza Pay üçün profilinizdə ad və telefon nömrəsini doldurun.");
     }
+    const deferStock = useFpay || useEpoint;
     const { items, subtotal, reduction, spent, total:netTotal, couponId, bonusCap, loyaltyDiscount, loyaltyBonusPercent, family, gift } =
       await prepareCart(customer, input, client, true);
     const {totalCents:total,feeCents,feeBps}=pricePayment(netTotal,input.paymentMethod);
     if(pricedPayment && input.expectedTotalCents!==total) fail(409,"Yekun qiymət dəyişib. Yeni yekun məbləği yoxlayıb yenidən təsdiqləyin.");
     const order = (
       await client.query(
-        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent,fee_cents,fee_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *",
+        "INSERT INTO orders(customer_id,subtotal_cents,discount_cents,bonus_spent,total_cents,coupon_id,idempotency_key,payment_method,bonus_cap_cents,request_hash,loyalty_discount_cents,loyalty_bonus_percent,family_id,family_bonus_spent,family_bonus_percent,fee_cents,fee_bps,stock_allocated) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *",
         [
           customer.id,
           subtotal,
@@ -514,7 +515,7 @@ export async function createOrder(customer, input) {
           loyaltyBonusPercent,
           family.familyId,
           family.spend,
-          family.percent,feeCents,feeBps,
+          family.percent,feeCents,feeBps,!deferStock,
         ],
       )
     ).rows[0];
@@ -541,26 +542,7 @@ export async function createOrder(customer, input) {
           item.offerId,item.image || null,
         ],
       );
-      if (item.codes) {
-        for (const code of item.codes)
-          await client.query(
-            "UPDATE inventory_codes SET state='reserved',order_id=$2,reserved_until=now()+interval '30 minutes' WHERE id=$1",
-            [code.id, order.id],
-          );
-      } else if (item.variantSku) {
-        await client.query(
-          "UPDATE entities SET data=jsonb_set(data,$2::text[],to_jsonb(((data#>>$2::text[])::int)-$3)),updated_at=now(),version=version+1 WHERE collection='products' AND id=$1",
-          [
-            item.id,
-            ["variants", String(item.variantIndex), "stock"],
-            item.quantity,
-          ],
-        );
-      } else
-        await client.query(
-          "UPDATE entities SET data=jsonb_set(data,'{stock}',to_jsonb((data->>'stock')::int-$2)),updated_at=now(),version=version+1 WHERE collection='products' AND id=$1",
-          [item.id, item.quantity],
-        );
+      if (!deferStock) await allocateStock(client, order.id, item);
     }
     if (couponId)
       await client.query(
@@ -852,6 +834,64 @@ export async function fulfill(client, orderId, actor = null, manualNote = "") {
   });
   return { completed: true };
 }
+async function allocateStock(client, orderId, item) {
+  if (item.codes) {
+    for (const code of item.codes)
+      await client.query(
+        "UPDATE inventory_codes SET state='reserved',order_id=$2,reserved_until=now()+interval '30 minutes' WHERE id=$1",
+        [code.id, orderId],
+      );
+  } else if (item.variantSku) {
+    await client.query(
+      "UPDATE entities SET data=jsonb_set(data,$2::text[],to_jsonb(((data#>>$2::text[])::int)-$3)),updated_at=now(),version=version+1 WHERE collection='products' AND id=$1",
+      [
+        item.id,
+        ["variants", String(item.variantIndex), "stock"],
+        item.quantity,
+      ],
+    );
+  } else
+    await client.query(
+      "UPDATE entities SET data=jsonb_set(data,'{stock}',to_jsonb((data->>'stock')::int-$2)),updated_at=now(),version=version+1 WHERE collection='products' AND id=$1",
+      [item.id, item.quantity],
+    );
+}
+
+// The caller holds the order lock. Lock and check every line before consuming any stock.
+async function allocatePaidCart(client, orderId) {
+  const { rows } = await client.query(
+    "SELECT product_id,variant_sku,quantity,delivery FROM order_items WHERE order_id=$1 ORDER BY product_id,variant_sku",
+    [orderId],
+  );
+  const cart = [];
+  for (const row of rows) {
+    const { product_id: id, variant_sku: variantSku, quantity } = row;
+    const product = (await client.query(
+      "SELECT data FROM entities WHERE collection='products' AND id=$1 AND deleted_at IS NULL FOR UPDATE",
+      [id],
+    )).rows[0]?.data;
+    if (!product || product.active === false || (product.delivery || "manual") !== row.delivery) return false;
+    const variants = product.variants || [];
+    const variantIndex = variants.findIndex(v => v.sku === variantSku && v.active !== false);
+    if (variantSku ? variantIndex < 0 : variants.length > 0) return false;
+    const item = { id, variantSku, variantIndex, quantity };
+    if (row.delivery === "automatic") {
+      item.codes = (await client.query(
+        "SELECT id FROM inventory_codes WHERE product_id=$1 AND variant_sku=$2 AND state='available' ORDER BY created_at,id LIMIT $3 FOR UPDATE",
+        [id, variantSku, quantity],
+      )).rows;
+      if (item.codes.length < quantity) return false;
+    } else {
+      const stock = Number((variantSku ? variants[variantIndex] : product).stock);
+      if (!Number.isSafeInteger(stock) || stock < quantity) return false;
+    }
+    cart.push(item);
+  }
+  if (!cart.length) return false;
+  for (const item of cart) await allocateStock(client, orderId, item);
+  return true;
+}
+
 export async function confirmPayment(
   client,
   orderId,
@@ -883,23 +923,40 @@ export async function confirmPayment(
     "INSERT INTO payments(order_id,provider,reference,amount_cents,currency,status) VALUES($1,$2,$3,$4,$5,'paid')",
     [orderId, provider, reference, amount, currency],
   );
-  const paid = (
-    await client.query(
-      "UPDATE orders SET payment_status='paid',paid_at=now(),status=CASE WHEN status='cancelled' THEN status ELSE 'payment_confirmed' END,updated_at=now() WHERE id=$1 RETURNING paid_at",
-      [orderId],
-    )
-  ).rows[0];
-  await applyPaidSubscriptions(client, order, paid.paid_at);
+  const cancelled = order.status === "cancelled";
+  const allocated = order.stock_allocated !== false ||
+    (!cancelled && await allocatePaidCart(client, orderId));
+  const needsRefund = !cancelled && !allocated;
+  const status = cancelled ? "cancelled" : needsRefund ? "refund_pending" : "payment_confirmed";
+  const paid = (await client.query(
+    "UPDATE orders SET payment_status='paid',paid_at=now(),status=$2,stock_allocated=$3,updated_at=now() WHERE id=$1 RETURNING paid_at",
+    [orderId, status, allocated],
+  )).rows[0];
+  if (!cancelled && allocated) await applyPaidSubscriptions(client, order, paid.paid_at);
   await client.query(
-    "INSERT INTO order_history(order_id,actor_id,status,note) VALUES($1,$2,'payment_confirmed',$3)",
-    [orderId, actor?.id || null, `Serverdə təsdiqləndi: ${provider}`],
+    "INSERT INTO order_history(order_id,actor_id,status,note) VALUES($1,$2,$3,$4)",
+    [orderId, actor?.id || null, status, needsRefund
+      ? "Ödəniş təsdiqləndi, stok çatmadı. Geri ödəniş tələb olunur."
+      : `Serverdə təsdiqləndi: ${provider}`],
   );
   await audit(client, actor, "payment_confirmed", "orders", orderId, {
     provider,
     reference,
     amount,
   });
-  if (order.status !== "cancelled") await notification(client, {
+  if (needsRefund) {
+    await notification(client, {
+      title: "Stok bitib, geri ödəniş tələb olunur",
+      message: `DGN-${order.number} ödənilib. Çatdırılma dayandırılıb. Ödənişi yoxlayın və geri qaytarın.`,
+    });
+    await notification(client, {
+      customerId: order.customer_id, kind: "payment",
+      title: "Ödəniş qəbul edildi, məhsul tükəndi",
+      message: `DGN-${order.number} üzrə geri ödəniş gözlənilir. Dəstək bölməsindən bizə yaza bilərsən.`,
+    });
+    return { paid: true, needsRefund: true };
+  }
+  if (!cancelled) await notification(client, {
     title: order.renewal_subscription_id ? "Abunəlik yenilənməsi" : "Yeni sifariş",
     message: `DGN-${order.number} sifarişinin ödənişi təsdiqləndi.`,
   });
@@ -1016,6 +1073,7 @@ export async function releaseOrder(client, order) {
     )
   ).rows;
   if (
+    order.stock_allocated !== false &&
     !order.completed_at &&
     !["completed", "cancelled", "failed", "refunded"].includes(order.status)
   )
@@ -1170,6 +1228,7 @@ export async function orderDetails(id, customerId = null) {
     }));
   if (customerId) {
     delete order.note;
+    delete order.stock_allocated;
     delete order.bonus_cap_cents;
     delete order.request_hash;
     delete order.idempotency_key;

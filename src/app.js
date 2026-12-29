@@ -426,7 +426,7 @@ export function createApp() {
         ),
   );
   app.get(
-    ["/balance", "/profile", "/profil", "/bonuses", "/checkout", "/support"],
+    ["/balance", "/profile", "/profil", "/bonuses", "/checkout"],
     (req, res) => {
       res.set("Cache-Control", "no-store");
       if (!req.customer)
@@ -456,7 +456,7 @@ export function createApp() {
   app.get("/daxil-ol", (req, res) => res.redirect(301, "/login"));
   app.get("/qeydiyyat", (req, res) => res.redirect(301, "/register"));
   app.get(["/sebet", "/sebet.html"], (req, res) => res.redirect(301, "/cart"));
-  app.get("/cart", (req, res) => {
+  app.get(["/cart", "/support"], (req, res) => {
     res.set("Cache-Control", "no-store");
     return sendPage(res, "pages/customer.html");
   });

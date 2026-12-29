@@ -43,8 +43,8 @@ async function reconcile(id,key) {
     if (order.payment_status !== "unpaid") return false;
     if (payment.amount !== order.total_cents) fail(422, "FPay məbləği sifarişlə uyğun gəlmir.");
     if (payment.status === "SUCCESS") {
-      await confirmPayment(client,id,{provider:"fizza",reference:key,amount:payment.amount,currency:payment.currency});
-      return order.status === "pending";
+      const confirmation = await confirmPayment(client,id,{provider:"fizza",reference:key,amount:payment.amount,currency:payment.currency});
+      return order.status === "pending" && !confirmation.needsRefund;
     }
     if (order.status === "pending" && ["ERROR","CANCELED","TIMEOUT"].includes(payment.status)) {
       await changeOrder(client,id,"failed","Fizza Pay ödənişi tamamlanmadı.",{id:null,name:"Fizza Pay"});

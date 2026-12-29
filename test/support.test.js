@@ -215,6 +215,8 @@ test("Support has a separate authenticated session, role checks, password login 
   assert.equal(noCsrf.status, 403);
 });
 test("Guest and customer conversations persist and never expose another browser or account", async () => {
+  await supertest(app).get("/support").expect(200, /data-account/);
+  await supertest(app).get("/api/customer/support").expect(401);
   const a = await guest(),
     b = await guest(),
     c = await agent("customer", buyers[0].id),
@@ -532,6 +534,8 @@ test("AI gets current prices and only the owner account, suppresses late answers
   await say(a, id, "Balansım və məhsullar barədə");
   const ctx = await aiContext(id);
   assert.equal(ctx.context.account.walletAZN, 34.56);
+  assert.ok(ctx.context.paymentMethods.some(method => method.name === "Digione Balansı"));
+  assert.equal(typeof ctx.context.operator.withinHours, "boolean");
   assert.ok(ctx.context.products.every((p) => p.priceAZN > 0));
   assert.ok(!JSON.stringify(ctx).includes("SECRET-OTHER-ACCOUNT"));
   assert.ok(!JSON.stringify(ctx).includes(buyers[1].email));

@@ -348,14 +348,41 @@ test("FPAY hosted checkout verifies result fields and settles repeated callbacks
   assert.equal(option.available,true);
   cart.expectedTotalCents=option.totalCents;
   await pool.query("UPDATE customers SET phone='+994500000000' WHERE id=$1",[second.id]);
+  const stock = async () => (await pool.query(
+    "SELECT (data->>'stock')::int AS count FROM entities WHERE collection='products' AND id=$1", [product],
+  )).rows[0].count;
+  const initial = await stock();
+  const abandoned = await createOrder(second,{...cart,idempotencyKey:randomUUID()});
+  assert.equal(await stock(), initial);
+  await transaction(client => changeOrder(client, abandoned.id, "cancelled", "test", {id:null}));
+  assert.equal(await stock(), initial);
   const order=await createOrder(second,cart);
+  assert.equal(await stock(), initial);
   assert.equal((await startFpay(order.id)).redirectUrl,"https://ecommerce.fpay.az/pay/"+paymentKey);
   assert.equal(outgoing.amount,option.totalCents);
   const app=supertest(createApp());
   amount=1;
   await app.get("/api/payments/fpay/result/"+paymentKey).expect(422);
+  assert.equal(await stock(), initial);
   amount=option.totalCents;
   await app.get("/api/payments/fpay/result/"+paymentKey).expect(200);
   await app.get("/api/payments/fpay/return/"+paymentKey).expect(303);
+  assert.equal(await stock(), initial - 1);
   assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM payments WHERE order_id=$1 AND provider='fizza'",[order.id])).rows[0].n,1);
+
+  await pool.query("UPDATE entities SET data=jsonb_set(data,'{stock}','1') WHERE collection='products' AND id=$1", [product]);
+  const competing = await Promise.all([1, 2].map(() =>
+    createOrder(second, { ...cart, idempotencyKey: randomUUID() })));
+  assert.equal(await stock(), 1);
+  const results = await Promise.all(competing.map(o => transaction(client =>
+    confirmPayment(client, o.id, { provider: "fizza", reference: randomUUID(), amount: o.total_cents }))));
+  assert.equal(results.filter(result => result.needsRefund).length, 1);
+  assert.equal(await stock(), 0);
+  const loser = competing[results.findIndex(result => result.needsRefund)];
+  const pending = (await pool.query("SELECT * FROM orders WHERE id=$1", [loser.id])).rows[0];
+  assert.equal(pending.status, "refund_pending");
+  assert.equal(pending.stock_allocated, false);
+  const { releaseOrder } = await import("../src/commerce.js");
+  await transaction(client => releaseOrder(client, pending));
+  assert.equal(await stock(), 0);
 });
