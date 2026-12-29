@@ -31,17 +31,25 @@ export function supportProducts(data, query, normalize) {
 
 // A short display request can have a single exact catalogue match even if
 // the model omits the link or only supplies the parent product URL.
-export function includeRequestedProduct(text, query, products) {
+export function includeRequestedProduct(text, query, products, normalize) {
   const wanted = amount(query);
-  if (!wanted || !/goster|gonder|link|baxmaq|show|send/i.test(query)) return text;
-  const matches = products.flatMap((p) => p.variants.length
-    ? p.variants.filter((v) => amount(v.name) === wanted).map((v) => ({ p, url: v.url }))
-    : amount(p.name) === wanted ? [{ p, url: p.url }] : []);
+  if (!wanted && !normalize) return text;
+  if (/sifaris|odenis|geri qaytar|gelmedi|catmadi|refund|order|payment/.test(query)) return text;
+  const matches = products.filter(p => !p.isSample && p.url).flatMap(p => {
+    if (wanted) {
+      if (p.variants.length)
+        return p.variants.filter(v => amount(v.name) === wanted).map(v => ({ p, url: v.url }));
+      return amount(p.name) === wanted ? [{ p, url: p.url }] : [];
+    }
+    const name = normalize(p.name);
+    return name.length >= 3 && query.includes(name) ? [{ p, url: p.url }] : [];
+  });
   if (matches.length !== 1) return text;
   const { p, url } = matches[0];
   if (text.includes(url)) return text;
   if (url !== p.url && text.includes(p.url) && !text.includes(p.url + "?"))
     return text.replace(p.url, url);
+  if (/\/(?:category|product)\//i.test(text)) return text;
   return text.slice(0, Math.max(0, 5999 - url.length)) + "\n" + url;
 }
 
@@ -57,9 +65,10 @@ export function attachProducts(messages, products) {
     if (message.sender !== "ai") continue;
     const cards = new Map();
     const description = String(message.body || "").replace(
-      /(?<![\w/.:])(?:!?\[[^\]\n]{0,180}\]\()?<?((?:https?:\/\/(?:www\.)?digione\.az)?\/(?:category|product)\/[^\s<>()\[\]*"']+)>?\)?/gi,
+      /(?<![\w/@.:])(?:!?\[[^\]\n]{0,180}\]\()?[<`]?((?:(?:https?:\/\/)?(?:www\.)?digione\.az)?\/(?:category|product)\/[^\s<>()\[\]*"'`]+)[>`]?\)?/gi,
       (original, raw) => {
-        const link = new URL(raw.replace(/[.,;:!?]+$/, ""), "https://digione.az");
+        const path = raw.replace(/^(?:www\.)?digione\.az\//i, "/").replace(/[.,;:!?]+$/, "");
+        const link = new URL(path, "https://digione.az");
         const p = index.get(link.pathname.replace(/\/$/, ""));
         if (!p) return original;
         const sku = link.searchParams.get("variant");
